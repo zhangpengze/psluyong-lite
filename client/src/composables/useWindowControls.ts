@@ -153,14 +153,19 @@ export function useWindowControls(opts: WindowControlsOptions) {
   function startListeners() {
     listenDockChanged((side) => {
       docked.value = side !== null
-      // 只记住"贴在哪一边"：设置里已经不提供方向选择，这项纯粹是下次启动还原用
-      saveAndSync({ dock_side: side ?? '' })
+      // 只记住"贴在哪一边"。必须"变了才写"：贴边/滑出过程中窗口每次移动都可能
+      // 触发 dock-changed，无条件写会把 config.json 变成每秒数次的重写洪流，
+      // 主线程被拖到按钮都点不动。与 rememberWindowRect 同一条"变了才写"规则。
+      const next = side ?? ''
+      if (next !== (opts.cfg.value?.dock_side ?? '')) saveAndSync({ dock_side: next })
     })
     rectTimer = window.setInterval(rememberWindowRect, 10_000)
 
     if (opts.cfg.value?.auto_dock !== false) {
       listenWindowMoved(() => {
-        if (!autoDockArmed) return
+        // 已贴边就别再自动贴：滑出/靠边会不断触发 moved，重复 checkAutoDock
+        // 会把窗口在两条屏缘之间来回贴、来回抖，点都点不中
+        if (!autoDockArmed || docked.value) return
         if (moveTimer) window.clearTimeout(moveTimer)
         moveTimer = window.setTimeout(() => {
           checkAutoDock().catch(() => {})

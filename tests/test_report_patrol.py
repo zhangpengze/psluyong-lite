@@ -195,7 +195,10 @@ def test_patrol_reports_older_gaps_without_spamming_group(app, clean_db, data_di
     assert result["missing"] == [(today - timedelta(days=2)).isoformat()]
     assert len(ops_alerts) == 1
     title, detail = ops_alerts[0]
-    assert "1 天" in title
+    # 标题必须稳定（当节流键用），缺口天数写在正文里——否则缺几天一变键就变，
+    # 跨天根本不抑制，同一件事天天刷屏。
+    assert title == "日报存在未推送成功的日期"
+    assert "1 天" in detail
     assert (today - timedelta(days=2)).isoformat() in detail
     assert "重推此日报" in detail
 

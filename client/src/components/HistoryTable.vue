@@ -99,7 +99,7 @@ async function copyName(it: HistoryItem) {
           </span>
           <span class="rec-ms" role="cell">{{ ms(it.processing_ms) }}</span>
           <span class="rec-act" role="cell">
-            <a class="link" @click="copyName(it)">复制名</a>
+            <a class="link" role="button" tabindex="0" @click="copyName(it)" @keydown.enter.prevent="copyName(it)">复制名</a>
           </span>
         </div>
       </div>

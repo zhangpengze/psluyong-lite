@@ -27,9 +27,6 @@ if COM_AVAILABLE:  # pragma: no branch
 else:  # pragma: no cover - 非 Windows
     pywintypes = None  # type: ignore[assignment]
 
-# psConstants.psRGB。模板是 CMYK 时导出 JPG 会偏色，导出前统一转过来
-PS_MODE_RGB = 3
-
 
 class PSService:
     """Photoshop 服务（进程内单例）"""

@@ -152,8 +152,11 @@ def _due_day(now: datetime | None = None) -> date:
     现在按配置的推送时点算——过了今天的推送时点就查今天，否则查昨天。
     """
     from .config import Config
+    from .timeutil import business_now
 
-    now = now or datetime.now()
+    # 用业务时区判断"是否过了今天的推送时点"，与日报/统计口径保持一致
+    # （进程本地时区在容器里常是 UTC，会让到期日算错一天）
+    now = now or business_now()
     due_today = (now.hour, now.minute) >= (Config.DAILY_REPORT_HOUR, Config.DAILY_REPORT_MINUTE)
     return now.date() if due_today else now.date() - timedelta(days=1)
 

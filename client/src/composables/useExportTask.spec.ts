@@ -190,3 +190,48 @@ describe('useExportTask · 记住上次组合失败不算生成失败', () => {
     expect(mocks.saveConfig).not.toHaveBeenCalled()
   })
 })
+
+describe('useExportTask · 上传结局如实提示（不再一律说"自动补传"）', () => {
+  beforeEach(() => {
+    mocks.exportImage.mockReset()
+    mocks.exportStatus.mockReset()
+    mocks.saveConfig.mockReset()
+    mocks.toast.mockReset()
+    mocks.exportImage.mockResolvedValue({ ok: true, task_id: 'task-1', state: 'started' })
+    mocks.saveConfig.mockResolvedValue({ ok: true, config: {} })
+  })
+
+  async function runOnce(over: Record<string, unknown>): Promise<[string, string]> {
+    mocks.exportStatus.mockResolvedValue(okResult(over))
+    const { opts } = makeOpts()
+    const task = mountTask(opts)
+    await task.submit()
+    const calls = mocks.toast.mock.calls
+    return calls[calls.length - 1] as [string, string]
+  }
+
+  it('死信（413/超限）：明说不会再自动补传，且用 error 级', async () => {
+    const [msg, kind] = await runOnce({ uploaded: false, queued: false, dead_lettered: true })
+    expect(kind).toBe('error')
+    expect(msg).toContain('死信')
+    expect(msg).not.toContain('联网后自动补传')
+  })
+
+  it('进离线队列：提示联网后自动补传，warning 级', async () => {
+    const [msg, kind] = await runOnce({ uploaded: false, queued: true })
+    expect(kind).toBe('warning')
+    expect(msg).toContain('自动补传')
+  })
+
+  it('服务端已有记录（duplicate）：按已同步处理，success 级', async () => {
+    const [msg, kind] = await runOnce({ uploaded: false, duplicate: true })
+    expect(kind).toBe('success')
+    expect(msg).toContain('已有这条记录')
+  })
+
+  it('既没上传也没入队：如实说不会自动补传', async () => {
+    const [msg, kind] = await runOnce({ uploaded: false, queued: false })
+    expect(kind).toBe('warning')
+    expect(msg).toContain('不会自动补传')
+  })
+})

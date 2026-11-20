@@ -81,8 +81,9 @@ def login():
     if current_user() is not None:
         return redirect(url_for("web.dashboard"))
 
-    # 按来源 IP 计数：同一个出口后面坐一整层楼时，5 次/5 分钟仍然够用
-    limit_key = f"login:{request.remote_addr or 'unknown'}"
+    # 两个维度都计数：来源 IP（同一出口后面坐一整层楼）+ 账号（同一账号被多 IP 撞库）。
+    # 旧实现只看 IP：NAT 后一人乱试就把整层楼锁死，而换个 IP 又能绕过。
+    ip_key = f"login_ip:{request.remote_addr or 'unknown'}"
 
     if request.method == "POST":
         username = (request.form.get("username") or "").strip()
@@ -96,7 +97,10 @@ def login():
             flash("安全校验失败，请刷新页面后重试", "error")
             return render_template("login.html", username=username, locked_message=None), 403
 
-        allowed, retry_after = rate_hit(limit_key, LOGIN_MAX_FAILS, LOGIN_WINDOW_S)
+        acct_key = f"login_acct:{(username or '').lower()}" if username else ""
+        allowed, retry_after = rate_hit(ip_key, LOGIN_MAX_FAILS, LOGIN_WINDOW_S)
+        if allowed and acct_key:
+            allowed, retry_after = rate_hit(acct_key, LOGIN_MAX_FAILS, LOGIN_WINDOW_S)
         if not allowed:
             logger.warning("登录尝试过于频繁 ip=%s username=%s", request.remote_addr, username)
             log_action("login_blocked", detail=f"username={username} retry_after={retry_after}s", actor=username or "-")
@@ -129,7 +133,9 @@ def login():
         session["uid"] = user.id
         session["prev_login_at"] = prev_login_at.isoformat() if prev_login_at else ""
         session.permanent = True
-        rate_reset(limit_key)
+        rate_reset(ip_key)
+        if acct_key:
+            rate_reset(acct_key)
         logger.info("登录成功 username=%s ip=%s", username, request.remote_addr)
         log_action("login", detail=f"username={username} role={user.role}", actor=username)
 

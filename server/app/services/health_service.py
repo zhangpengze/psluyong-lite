@@ -94,13 +94,14 @@ def collect_readiness() -> dict:
             checks[name] = {"state": "ok", "detail": ""}
         except Exception as e:  # noqa: BLE001 - 探针失败就是失败，不区分异常类型
             logger.exception("就绪探针失败（%s）: %s", name, e)
-            checks[name] = {"state": "error", "detail": type(e).__name__}
+            # 失败细节（异常类型/路径/SQL）只进日志，不回给调用方
+            checks[name] = {"state": "error", "detail": "失败（详见服务端日志）"}
 
     try:
         state, detail = scheduler_state()
     except Exception as e:  # noqa: BLE001 - 调度器信息取不到不该拖垮探针
         logger.exception("调度器状态读取失败: %s", e)
-        state, detail = "unknown", type(e).__name__
+        state, detail = "unknown", "读取失败（详见服务端日志）"
     checks["scheduler"] = {"state": state, "detail": detail}
 
     ready = all(checks[name]["state"] == "ok" for name in CRITICAL)

@@ -68,9 +68,17 @@ def inspect_image(path: Path, expect_size: tuple[int, int] | None = None) -> Ima
 
     try:
         from PIL import Image
-    except ImportError:  # 没装 Pillow 时退回旧口径，绝不因为缺依赖让所有人出不了图
-        logger.warning("未安装 Pillow，跳过成品内容校验: %s", p)
-        return ImageCheck(True, detail="pillow-missing")
+    except ImportError:
+        # 缺 Pillow = 根本没法校验成品内容。旧实现这里 return True 放行，等于
+        # 尺寸错/全白/半截文件/偏色四类假成功全部放行、还计入 success。
+        # 宁可判一次"未验证"（保留文件让人工核对），也不谎报成功。
+        logger.error("未安装 Pillow，无法校验成品内容，本次判为未验证失败: %s", p)
+        return ImageCheck(
+            False,
+            "本地缺少图片校验组件（Pillow），无法确认成品是否正常，已保留文件请人工核对；请联系管理员安装依赖后重试",
+            keep=True,
+            detail="pillow-missing",
+        )
 
     try:
         with Image.open(p) as img:

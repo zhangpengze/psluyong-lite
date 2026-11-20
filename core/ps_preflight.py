@@ -21,6 +21,30 @@ logger = logging.getLogger(__name__)
 PS_MODE_RGB = 3
 
 
+def _as_number(value: Any) -> int | None:
+    """把 COM 读回来的属性值归一成整数，读不成返回 None（绝不抛）。
+
+    Width/Height 在真实 Photoshop COM 上并不总是纯 float：部分版本返回
+    UnitValue（带单位、可取 .value），pywin32 也可能包成别的对象。旧实现
+    只认 int/float，遇到 UnitValue 直接丢弃 → 尺寸基准变成 None → "尺寸不符"
+    这类假成功被静默放过。这里把能拿到的数值尽量取出来。
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return int(value)
+    # UnitValue：优先取 .value / .Value（显式 None 判断，避免 0 被当假值跳过）
+    for attr in ("value", "Value"):
+        inner = getattr(value, attr, None)
+        if isinstance(inner, (int, float)):
+            return int(inner)
+    # 退路：字符串形式的数字（"800 px" 之类，取前导数字）
+    try:
+        return int(float(str(value).strip().split()[0]))
+    except (TypeError, ValueError, IndexError):
+        return None
+
+
 def document_info(doc: Any) -> Dict[str, int]:
     """当前文档的尺寸 / 色彩模式 / 位深。
 
@@ -39,8 +63,9 @@ def document_info(doc: Any) -> Dict[str, int]:
             value = getattr(doc, attr, None)
         except Exception:  # noqa: BLE001 - 某个属性读不到不该影响别的
             value = None
-        if isinstance(value, (int, float)):
-            info[key] = int(value)
+        num = _as_number(value)
+        if num is not None:
+            info[key] = num
     return info
 
 

@@ -52,7 +52,7 @@ const isFiltered = computed(() => !props.loading && !props.error && !props.empty
 
   <div v-else-if="hasError" class="result fail" role="status">
     <div class="head"><span class="ico">!</span>{{ error }}</div>
-    <div>可能是服务器离线。记录不会丢，恢复后点底部「立即补传」。</div>
+    <div>可能是服务器离线。记录不会丢，恢复后自动补传；也可回到主窗口点「立即补传」。</div>
     <button class="btn ghost sm mt-3" @click="emit('reload')">重新加载</button>
   </div>
 

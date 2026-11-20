@@ -1235,6 +1235,16 @@ kbd {
   background: rgba(255, 255, 255, 0.22);
 }
 
+/* 大图加载失败时的说明（替代破图，别让员工盯着一个空框） */
+.lightbox .lb-fail {
+  color: var(--on-scrim);
+  font-size: 13px;
+  max-width: 70vw;
+  text-align: center;
+  line-height: 1.6;
+  opacity: 0.9;
+}
+
 /* ============ 底部状态栏 ============ */
 .statusbar {
   flex: 0 0 auto;

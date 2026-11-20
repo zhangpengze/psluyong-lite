@@ -198,9 +198,17 @@ def restore_backup(archive: Path, db_path: Path, rehearse: bool = False) -> Path
         shutil.copy2(db_path, pre)
         logger.info("当前库已留档 %s", pre.name)
 
-        # WAL/SHM 是旧库的残留页，留着会污染新库
+        # WAL/SHM 是旧库的残留页，留着会污染新库。
+        # 但它们存在往往意味着**服务此刻还在跑**：运行中直接替换库文件会让
+        # 现存连接指向旧 inode，可能丢数据。这里至少大声提醒运维先停服务。
         for suffix in ("-wal", "-shm"):
-            Path(str(db_path) + suffix).unlink(missing_ok=True)
+            side = Path(str(db_path) + suffix)
+            if side.exists():
+                logger.warning(
+                    "检测到 %s：服务可能仍在运行，恢复前请先停掉后端，否则可能丢数据",
+                    side.name,
+                )
+            side.unlink(missing_ok=True)
         os.replace(inflated, db_path)
         logger.info("恢复完成：%s -> %s", archive.name, db_path)
         return db_path

@@ -47,9 +47,11 @@ def test_db_down_is_503_and_hides_detail(client, monkeypatch):
     assert resp.status_code == 503
     body = resp.get_json()
     assert body["status"] == "not_ready" and body["db"] == "error"
-    assert body["checks"]["db"]["detail"] == "RuntimeError"
+    # 连异常类型名也不回给调用方：细节（含异常类、路径、SQL）只进服务端日志
+    assert body["checks"]["db"]["detail"] == "失败（详见服务端日志）"
     raw = resp.get_data(as_text=True)
     assert "10.0.0.9" not in raw and "postgres://" not in raw, "探针失败不许把连接串吐给调用方"
+    assert "RuntimeError" not in raw, "探针失败不许把异常类型名吐给调用方"
 
 
 # ---------- 致命项：数据目录可写 ----------

@@ -11,6 +11,12 @@ describe('isHttpUrl', () => {
     expect(isHttpUrl('192.168.1.10:8080')).toBe(false)
     expect(isHttpUrl('')).toBe(false)
   })
+
+  it('只有 http 字样但不是合法协议的脏值不通过（与 sidecar 判定一致）', () => {
+    expect(isHttpUrl('httpblah')).toBe(false)
+    expect(isHttpUrl('http:/x')).toBe(false)
+    expect(isHttpUrl('ftp://host')).toBe(false)
+  })
 })
 
 describe('isServerUrlConfigured', () => {

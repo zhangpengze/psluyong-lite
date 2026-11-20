@@ -60,6 +60,10 @@ export interface ExportOk {
   queued: boolean
   upload_message: string
   record_id: number | null
+  /** 413 等"这份文件永远传不上去"：已转入死信留档，不会自动补传 */
+  dead_lettered?: boolean
+  /** 服务端已有同一条记录（幂等补记）：效果等同于 uploaded */
+  duplicate?: boolean
 }
 
 export interface ExportFail {

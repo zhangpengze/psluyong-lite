@@ -11,7 +11,7 @@
  */
 
 import { computed, onUnmounted, ref, type Ref } from 'vue'
-import { api, type ClientConfig, type ExportResult } from '../api/sidecar'
+import { api, type ClientConfig, type ExportOk, type ExportResult } from '../api/sidecar'
 import { useConfirm } from './useConfirm'
 import { useToast } from './useToast'
 
@@ -147,10 +147,24 @@ export function useExportTask(opts: ExportTaskOptions) {
           opts.author.value = ''
           opts.title.value = ''
         }
-        toast(
-          finalRes.uploaded ? '生成成功，已同步到服务器' : '生成成功，已存本地（联网后自动补传）',
-          finalRes.uploaded ? 'success' : 'warning',
-        )
+        // 如实反映上传结局：不能把"进了死信/没入队"也说成"联网后自动补传"——
+        // 那两种一条都不会补，员工以为数据安全，其实丢了。sidecar 已经把这些
+        // 说清楚（uploaded/queued/dead_lettered/duplicate/upload_message），照抄即可。
+        const ok = finalRes as ExportOk
+        const synced = ok.uploaded || ok.duplicate
+        const msg = synced
+          ? ok.duplicate && !ok.uploaded
+            ? '生成成功（服务器已有这条记录，已按已上传处理）'
+            : '生成成功，已同步到服务器'
+          : ok.dead_lettered
+            ? ok.upload_message ||
+              '生成成功，但成品图过大被服务器拒绝，已放入死信留档，不会再自动补传；请降低画质或尺寸后重做'
+            : ok.queued
+              ? ok.upload_message || '生成成功，已存本地（联网后自动补传）'
+              : // 既没同步、也没入队（如超限未入队）：如实说明，绝不谎称会自动补传
+                ok.upload_message || '生成成功，但未同步到服务器，也不会自动补传；请联系主管处理'
+        const kind: 'success' | 'warning' | 'error' = synced ? 'success' : ok.dead_lettered ? 'error' : 'warning'
+        toast(msg, kind)
         await opts.scrollResult()
       } else if (finalRes.cancelled) {
         toast('已取消生成', 'warning')

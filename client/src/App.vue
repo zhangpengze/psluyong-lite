@@ -71,6 +71,9 @@ const setupItems = computed(() => [
 ])
 /** 只列还没做的项，已完成的不占地方；短词印在主按钮上，完整说法挂按钮 title */
 const missingItems = computed(() => setupItems.value.filter((i) => !i.done))
+/** 首次配置是否配全：以缺项清单为准（含服务器地址）。不能只看姓名+Key——
+ * 地址仍是默认回环 127.0.0.1 时，点生成只会发到本机、必然上传失败。 */
+const ready = computed(() => setupItems.value.every((i) => i.done))
 
 const deadHint = computed(
   () =>
@@ -246,7 +249,7 @@ onMounted(async () => {
           :config="cfg"
           :templates="templates"
           :partners="partners"
-          :ready="!!cfg?.employee_name && !!cfg?.api_key"
+          :ready="ready"
           :missing="missingItems.map((i) => i.short)"
           :missing-detail="missingItems.map((i) => i.label).join('、')"
           @exported="onExported"
@@ -292,7 +295,7 @@ onMounted(async () => {
       <span v-if="unsynced > 0" class="dead" :title="unsyncedHint">待补报 {{ unsynced }} 次</span>
       <span v-if="deadCount > 0" class="dead" :title="deadHint">死信 {{ deadCount }} 条</span>
       <div class="spacer" />
-      <a v-if="pending > 0" class="link" role="button" tabindex="0" @click="flushQueue" @keydown.enter.prevent="flushQueue">立即补传</a>
+      <a v-if="pending > 0" class="link" role="button" tabindex="0" @click="flushQueue(true)" @keydown.enter.prevent="flushQueue(true)">立即补传</a>
       <a v-if="deadCount > 0" class="dead-link" role="button" tabindex="0" @click="retryDead" @keydown.enter.prevent="retryDead">重试死信</a>
     </footer>
   </div>

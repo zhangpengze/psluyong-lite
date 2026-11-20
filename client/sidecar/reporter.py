@@ -89,9 +89,8 @@ def submit_fields(
             client.submit_record(fields, None)
         except ServerError as e:
             if e.status in queue.DISCARD_STATUS:
+                # 400/409/422：参数或记录本身不合规，重试永远不会成功，直接丢弃
                 logger.warning("失败记录被服务端拒绝，不重试: %s", e.message)
-            elif e.status == 409:
-                logger.info("失败记录对应日期已有成功记录，忽略: %s", e.message)
             else:
                 blocked_reason = ""
                 if e.status in queue.BLOCKING_STATUS or e.status == 429:

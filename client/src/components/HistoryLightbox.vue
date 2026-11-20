@@ -14,7 +14,14 @@ const closeBtn = ref<HTMLButtonElement | null>(null)
 let lastFocus: HTMLElement | null = null
 /** 大图未加载完时灯箱挂 loading（CSS 画转圈），load/error 都摘掉 */
 const loading = ref(true)
+/** 大图加载失败（文件被清理/网络中断）：给一句说明，别只显示一个破图 */
+const failed = ref(false)
 const imgEl = ref<HTMLImageElement | null>(null)
+
+function onImgError() {
+  loading.value = false
+  failed.value = true
+}
 
 function imageUrl(item: HistoryItem): string {
   return api.imageUrl(item.id, true, item.created_at)
@@ -36,7 +43,10 @@ onMounted(() => {
   void nextTick(() => {
     closeBtn.value?.focus()
     // 图片命中缓存时可能在监听器挂上之前就 complete，load 事件不再触发
-    if (imgEl.value?.complete) loading.value = false
+    if (imgEl.value?.complete) {
+      loading.value = false
+      if (imgEl.value.naturalWidth === 0) failed.value = true
+    }
   })
 })
 
@@ -55,7 +65,15 @@ onBeforeUnmount(() => {
     @click.self="emit('close')"
     @keydown="onKeydown"
   >
-    <img ref="imgEl" :src="imageUrl(item)" alt="" @load="loading = false" @error="loading = false" />
+    <img
+      v-show="!failed"
+      ref="imgEl"
+      :src="imageUrl(item)"
+      alt=""
+      @load="loading = false"
+      @error="onImgError"
+    />
+    <div v-if="failed" class="lb-fail">大图加载失败：文件可能已被清理，或网络中断。可稍后重试。</div>
     <div class="lb-caption">
       {{ item.title || '(无标题)' }}
       <div class="lb-sub">{{ item.author }} · {{ item.template_name }} · {{ fmt(item.created_at) }}</div>

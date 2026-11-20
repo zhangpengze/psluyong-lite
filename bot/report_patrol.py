@@ -76,8 +76,10 @@ def patrol(app, today: date | None = None) -> dict:
         from .report_alert import push_ops_alert
 
         push_ops_alert(
-            f"有 {len(missing)} 天日报没推送成功",
-            "日期："
+            # 标题必须稳定：它和 kind 一起当节流键，把天数写进标题会让缺几天一变
+            # 键就变，跨天根本不抑制。天数放正文里。
+            "日报存在未推送成功的日期",
+            f"共 {len(missing)} 天："
             + "、".join(missing)
             + "｜到后台「每日日报」选中该日期点「重推此日报」即可补推",
             kind="patrol",

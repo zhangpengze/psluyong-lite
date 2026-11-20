@@ -120,3 +120,31 @@ def test_unknown_sender_is_treated_as_unconfigured(monkeypatch):
     assert notifier.active_name() == ""
     ok, msg = notifier.send_text("x")
     assert ok is False and "未配置" in msg
+
+
+def test_report_sender_supports_module_factory_spec(monkeypatch):
+    """REPORT_SENDER 支持 `模块:工厂`：换通道只改配置、不改代码，也不必手动 register。"""
+    import sys
+    import types
+
+    mod = types.ModuleType("_spec_sender_mod")
+
+    class SpecSender:
+        name = "specsender"
+
+        def config_problem(self, need_group: bool = True) -> str:
+            return ""
+
+        def send_text(self, content, group_id=None, description="通知"):
+            return True, "spec ok"
+
+    mod.build = lambda: SpecSender()
+    sys.modules["_spec_sender_mod"] = mod
+    try:
+        monkeypatch.setattr(Config, "REPORT_SENDER", "_spec_sender_mod:build")
+        assert notifier.active_name() == "_spec_sender_mod:build"
+        ok, msg = notifier.send_text("hi")
+        assert (ok, msg) == (True, "spec ok")
+    finally:
+        sys.modules.pop("_spec_sender_mod", None)
+        notifier._REGISTRY.pop("specsender", None)

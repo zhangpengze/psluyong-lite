@@ -3,9 +3,12 @@
  * 避免两处各写一版、改了一处忘另一处）
  */
 
-/** 服务器地址必须以 http:// 或 https:// 开头 */
+/** 服务器地址必须以 http:// 或 https:// 开头（与 sidecar conn_test 的判定保持一致，
+ * 否则 "httpblah" 这类串能过前端保存校验） */
+const HTTP_URL_PREFIX = /^https?:\/\//i
+
 export function isHttpUrl(v: string): boolean {
-  return v.trim().startsWith('http')
+  return HTTP_URL_PREFIX.test(v.trim())
 }
 
 /**

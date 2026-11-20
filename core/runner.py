@@ -17,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import List
 
-from .export_check import inspect_image, sweep_stale_temps, temp_output_path
+from .export_check import ImageCheck, inspect_image, sweep_stale_temps, temp_output_path
 from .ps_service import get_ps_service
 
 logger = logging.getLogger(__name__)
@@ -54,6 +54,10 @@ class ExportRequest:
     ps_path: str = ""
     # 成品图命名规则：author / author_title
     filename_rule: str = DEFAULT_FILENAME_RULE
+    # 两处占位符是否为必填。默认都必填；某些模板本就没有 {{标题}} 这一处时，
+    # 调用方可以把 title_required 关掉，避免"合法模板永远生成失败"。
+    author_required: bool = True
+    title_required: bool = True
 
 
 @dataclass
@@ -166,21 +170,22 @@ def run_export(req: ExportRequest) -> ExportResult:
         # 必须用「包含」替换（文字替换文字）。用「精确」全等匹配永远命中不了，
         # 会直接踩零匹配治理判失败——员工侧表现是"一点生成就报错"。
         # {{作者}} 这类独立占位符在包含模式下同样生效，两种模板写法都兼容。
-        # required=True：这两处是表单必填项，少一处成品就缺内容，必须判失败
+        # required 默认 True：这两处是表单必填项，少一处成品就缺内容，必须判失败。
+        # 但模板本就没有某处占位符时，调用方可通过 author_required/title_required 关掉。
         replacements = [
             {
                 "find": req.author_placeholder,
                 "replace": author,
                 "regex": False,
                 "match_mode": "包含",
-                "required": True,
+                "required": bool(req.author_required),
             },
             {
                 "find": req.title_placeholder,
                 "replace": title,
                 "regex": False,
                 "match_mode": "包含",
-                "required": True,
+                "required": bool(req.title_required),
             },
         ]
         ok, _, error = service.apply_text_replacements(replacements)
@@ -188,6 +193,10 @@ def run_export(req: ExportRequest) -> ExportResult:
         if not ok:
             return done(False, message=error, warnings=warnings)
         warnings = list(prep_warnings) + warnings
+        # 读不到模板尺寸时，"尺寸与模板不一致"这一整类校验就失效了——显式说出来，
+        # 别让一次降级悄悄发生（真机上 COM 的 Width/Height 可能是 UnitValue/不可读）。
+        if expect_size is None:
+            warnings.append("未能读取模板尺寸，本次跳过成品尺寸比对；请人工确认成品尺寸是否与模板一致")
 
         final_path = build_output_path(req)
         temp_path = temp_output_path(final_path)
@@ -199,7 +208,22 @@ def run_export(req: ExportRequest) -> ExportResult:
 
         # 金标准校验：尺寸/空白/色域/半截文件。**验过了才用交付名**，
         # 所以"目录里有个名字合规但内容是半截的图"在结构上不可能发生
-        check = inspect_image(temp_path, expect_size=expect_size)
+        fmt = (req.output_format or "JPG").upper()
+        if fmt in ("JPG", "JPEG", "PNG", "TIFF", "TIF"):
+            check = inspect_image(temp_path, expect_size=expect_size)
+        else:
+            # PSD/GIF 等 PIL 无法可靠解码的格式：只做"文件存在且非空"的弱校验，
+            # 绝不要把"解不开"误判成"图坏了"而删掉正常成品；同时明确告警降级。
+            try:
+                ok_size = temp_path.exists() and temp_path.stat().st_size > 0
+            except OSError:
+                ok_size = False
+            check = (
+                ImageCheck(True, detail=f"{fmt}+weak")
+                if ok_size
+                else ImageCheck(False, "导出文件未生成或不完整（保存被中断）", keep=False)
+            )
+            warnings.append(f"输出格式 {fmt} 无法做内容校验，仅确认文件已生成；请打开成品人工确认")
         if not check.ok:
             kept = _reject(temp_path, final_path, keep=check.keep)
             message = check.reason
@@ -221,11 +245,16 @@ def run_export(req: ExportRequest) -> ExportResult:
         # 无论成功失败都要关掉文档，否则下次打开会叠文档、PS 内存越用越大。
         # 关不掉要说出来：这是"暂存盘不足"的唯一成因，而它看起来跟生成毫无关系
         close_error = service.close_document(save_changes=False)
-        if close_error and outcome:
-            outcome[-1].warnings.append(
+        if close_error:
+            note = (
                 f"{close_error}。它不会影响这张图，但请手动关掉 PS 里那个模板，"
                 "否则文档会越叠越多，最后报暂存盘不足"
             )
+            if outcome:
+                outcome[-1].warnings.append(note)
+            else:
+                # 意外异常导致没有结果可挂：至少留一条日志，别让"关不掉"彻底消失
+                logger.warning("关文档失败（本次未产出结果）: %s", note)
 
 
 def _discard(path: Path) -> None:

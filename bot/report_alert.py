@@ -68,9 +68,14 @@ def push_alert(content: str, min_interval_s: int | None = None) -> tuple[bool, s
     with _alert_lock:
         if now - _last_alert_at < interval:
             return False, f"告警间隔小于 {interval}s，已抑制"
-        _last_alert_at = now
 
-    return send_text(content, description="失败告警")
+    # 发送成功后才占用节流窗口：失败也占窗口，会让"本次没发出去、300s 内同题
+    # 却被告知已发过"发生，把真正的告警悄悄吃掉。
+    ok, msg = send_text(content, description="失败告警")
+    if ok:
+        with _alert_lock:
+            _last_alert_at = time.monotonic()
+    return ok, msg
 
 
 # ========== 运维告警 ==========
@@ -81,6 +86,17 @@ _ops_last_sent: dict[tuple[str, str], float] = {}
 # 被压掉了多少次，恢复发送时一并告知——"悄悄少了两条"比"多发一条"难查得多
 _ops_suppressed: dict[tuple[str, str], int] = {}
 OPS_ALERT_MIN_INTERVAL_S = 300
+# 抑制计数上限：无界增长会随不同 (kind,title) 组合慢慢吃掉内存
+_SUPPRESSED_MAX_KEYS = 256
+
+
+def _prune_suppressed() -> None:
+    """抑制计数只增不删会无界增长：超过上限就丢掉没有近期发送记录的键。"""
+    if len(_ops_suppressed) <= _SUPPRESSED_MAX_KEYS:
+        return
+    for k in list(_ops_suppressed):
+        if k not in _ops_last_sent:
+            _ops_suppressed.pop(k, None)
 
 
 def reset_ops_alert_throttle() -> None:
@@ -153,9 +169,7 @@ def push_ops_alert(title: str, detail: str = "", kind: str = "ops") -> tuple[boo
         if last is not None and now - last < OPS_ALERT_MIN_INTERVAL_S:
             _ops_suppressed[key] = _ops_suppressed.get(key, 0) + 1
             suppressed = _ops_suppressed[key]
-        else:
-            _ops_last_sent[key] = now
-            _ops_suppressed.pop(key, None)
+        # 时间戳在发送成功后才打（见函数尾部）：失败不能占用节流窗口
 
     if suppressed:
         # 以前这里直接 return，连日志都没有：运维事后只能看到"少了两条"，
@@ -189,7 +203,13 @@ def push_ops_alert(title: str, detail: str = "", kind: str = "ops") -> tuple[boo
             parts.append("webhook")
         message = "推送成功（" + " + ".join(parts) + "）"
         record_local_alert(kind, title, detail, "sent")
+        # 成功才占用节流窗口并清零抑制计数，顺带防抑制字典无界增长
+        with _ops_lock:
+            _ops_last_sent[key] = time.monotonic()
+            _ops_suppressed.pop(key, None)
+            _prune_suppressed()
     else:
         message = f"通道: {msg_channel}；webhook: {msg_hook}" if webhook_url else msg_channel
         record_local_alert(kind, title, detail, f"failed:{message}"[:120])
+        # 没发成功不占窗口：下次还能立刻重试，不会被当成"已发过"抑制掉
     return ok, message

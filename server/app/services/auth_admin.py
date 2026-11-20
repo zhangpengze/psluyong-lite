@@ -6,9 +6,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
-
-from ..db import db
+from ..db import db, utcnow
 from ..models import AdminUser
 
 
@@ -22,6 +20,6 @@ def authenticate(username: str, password: str) -> AdminUser | None:
     # 用户名不存在也走一次 hash 校验，避免响应时间泄露账号是否存在
     if user is None or not user.check_password(password):
         return None
-    user.last_login_at = datetime.utcnow()
+    user.last_login_at = utcnow()
     db.session.commit()
     return user

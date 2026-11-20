@@ -140,7 +140,7 @@ export function useSidecarStatus(opts: SidecarStatusOptions) {
     }
   }
 
-  async function flushQueue() {
+  async function flushQueue(manual = false) {
     // 只有主窗补传：辅助窗也调这个函数的话，同一批积压会被同时提交两三遍
     // （5xx 的记录会被各记一次失败，MAX_ATTEMPTS 提前用完 → 提前进死信）
     if (!ownsQueue(opts.route.value)) return
@@ -153,8 +153,20 @@ export function useSidecarStatus(opts: SidecarStatusOptions) {
       pendingBlocked.value = res.blocked ?? 0
       blockedReason.value = res.block_reason ?? ''
       if (res.sent > 0) refreshTemplates()
+      // 员工手动点「立即补传」必须有反馈：自动补传失败可以静默，人点的那次不行，
+      // 否则数字不变、什么都不弹，员工只会以为"点了没反应"。
+      if (manual) {
+        if (res.sent > 0) {
+          toast(`已补传 ${res.sent} 条${res.remaining > 0 ? `，还有 ${res.remaining} 条待补传` : ''}`, 'success')
+        } else if (res.remaining > 0) {
+          toast(res.block_reason ? `补传受阻：${res.block_reason}` : '本次没有补传成功，请检查服务器或配置', 'warning')
+        } else {
+          toast('没有待补传的记录', 'success')
+        }
+      }
     } catch {
-      /* 补传失败不打扰员工 */
+      // 自动补传失败不打扰员工；员工手动点的那次必须给出失败反馈
+      if (manual) toast('补传失败，请检查本地服务或稍后再试', 'error')
     }
   }
 

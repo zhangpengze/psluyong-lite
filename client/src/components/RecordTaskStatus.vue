@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { api, type ClientConfig, type ExportResult } from '../api/sidecar'
 import { useToast } from '../composables/useToast'
 import { copyText } from '../utils/clipboard'
@@ -34,6 +34,17 @@ watch(
     warnOpen.value = false
   },
 )
+
+/** 结果条右侧的同步状态：区分已同步/待补传/未同步（死信或未入队），
+ * 不再一律叫"已存本地"——死信和未入队的记录根本不会自动补传。 */
+const syncChip = computed(() => {
+  const r = props.result
+  if (!r || !r.ok) return { label: '', cls: 'warn' }
+  if (r.uploaded || r.duplicate) return { label: '已同步', cls: 'ok' }
+  if (r.dead_lettered) return { label: '未同步', cls: 'warn' }
+  if (r.queued) return { label: '待补传', cls: 'warn' }
+  return { label: '未同步', cls: 'warn' }
+})
 
 function openFolder() {
   const path = props.result?.ok ? props.result.image_path : props.config?.output_dir || ''
@@ -77,8 +88,8 @@ async function copyPath() {
         @keydown.enter.prevent="copyPath"
       >{{ result.image_name }}</span>
       <span class="rb-meta">{{ (result.duration_ms / 1000).toFixed(1) }}s</span>
-      <span class="rb-sync" :class="result.uploaded ? 'ok' : 'warn'">
-        {{ result.uploaded ? '已同步' : '已存本地' }}
+      <span class="rb-sync" :class="syncChip.cls" :title="result.ok ? result.upload_message : ''">
+        {{ syncChip.label }}
       </span>
       <button class="rb-btn" title="打开文件夹" aria-label="打开文件夹" @click="openFolder">
         <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round">

@@ -163,6 +163,8 @@ function focusFirstError(field: string) {
 }
 
 async function save() {
+  // 防重入：Ctrl+S 连按、或按钮点击与快捷键同时触发时，别并发保存（后者会覆盖前者）
+  if (saving.value) return
   for (const v of validations) {
     if (!v.ok()) {
       flash(v.msg, 'error')
@@ -227,8 +229,8 @@ async function loadDiag() {
 }
 
 function onKeydown(e: KeyboardEvent) {
-  // 确认框开着时（如删模板）Ctrl+S 不该在遮罩后面偷偷保存
-  if (confirmState.value || e.repeat) return
+  // 确认框开着时（如删模板）Ctrl+S 不该在遮罩后面偷偷保存；保存进行中也不重复触发
+  if (confirmState.value || saving.value || e.repeat) return
   if (e.ctrlKey && e.key.toLowerCase() === 's') {
     e.preventDefault()
     save()
@@ -238,6 +240,9 @@ function onKeydown(e: KeyboardEvent) {
 onMounted(() => {
   window.addEventListener('keydown', onKeydown)
   void loadDiag()
+  // 重开设置窗时重置脏标志：上一轮若异常退出可能留下 dirty=true
+  if (hasTauri()) setSettingsDirty(false).catch(() => {})
+  listenCloseWhileSettingsDirty(handleDirtyClose)
 })
 onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 
@@ -261,12 +266,6 @@ async function handleDirtyClose() {
   await setSettingsDirty(false).catch(() => {})
   await closeCurrentWindow().catch(() => {})
 }
-
-onMounted(() => {
-  // 重开设置窗时重置一次：上一轮若异常退出可能留下脏标志
-  if (hasTauri()) setSettingsDirty(false).catch(() => {})
-  listenCloseWhileSettingsDirty(handleDirtyClose)
-})
 </script>
 
 <template>

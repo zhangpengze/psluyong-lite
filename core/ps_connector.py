@@ -2,12 +2,10 @@ import contextlib
 import logging
 import sys
 import time
-from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import List
 
 from . import ps_retry
-from .ps_doc_ops import apply_document_replacements
 from .ps_text import match_text as _match_text_impl
 from .ps_text import replace_text as _replace_text_impl
 
@@ -51,6 +49,9 @@ class PSConnector:
 
     def __init__(self) -> None:
         self.app = None
+        # 本实例是否已做过 CoInitialize：disconnect 时按它配对 CoUninitialize，
+        # 否则每连接一次就漏一次 COM 引用（长跑的 sidecar 会越积越多）。
+        self._com_initialized = False
 
     @staticmethod
     def _connect_failed_message(cold_start: bool) -> str:
@@ -90,7 +91,9 @@ class PSConnector:
         # 否则 Dispatch 抛 "尚未调用 CoInitialize" (-2147221008)。
         # 已初始化的线程重复调用是幂等的（嵌套计数），无副作用。
         try:
-            pythoncom.CoInitialize()
+            if not self._com_initialized:
+                pythoncom.CoInitialize()
+                self._com_initialized = True
         except Exception:  # noqa: BLE001
             pass
 
@@ -205,38 +208,6 @@ class PSConnector:
 
         return texts
 
-    def apply_text_replacements(
-        self,
-        document,
-        replacements: Iterable[Mapping[str, object]],
-    ) -> str | None:
-        """
-        Apply text replacements to all text layers of document (recursively).
-
-        实现收拢到 ps_doc_ops（方法保留供调用方使用）。
-        替换失败的图层会记录在 self.last_replacement_warnings 中（同时写入日志），
-        不再静默吞掉。成功路径返回值结构保持不变。
-        """
-        warnings: List[str] = []
-        self.last_replacement_warnings = warnings
-        return apply_document_replacements(document, replacements, warnings)
-
-    def export_document(
-        self, document, output_path: Path, output_format: str, quality: int = 12
-    ) -> None:
-        """
-        Export Photoshop document to image file.
-        """
-        if output_format.upper() == "JPG":
-            options = win32com.client.Dispatch("Photoshop.JPEGSaveOptions")
-            options.Quality = quality
-            document.SaveAs(str(output_path), options, True)
-        elif output_format.upper() == "PNG":
-            options = win32com.client.Dispatch("Photoshop.PNGSaveOptions")
-            document.SaveAs(str(output_path), options, True)
-        else:
-            raise ValueError(f"Unsupported output format: {output_format}")
-
     def close_document(self, document) -> None:
         """
         Close Photoshop document without saving.
@@ -258,3 +229,11 @@ class PSConnector:
         import gc
 
         gc.collect()
+        # 与 connect 里的 CoInitialize 配对：不配对会随每次连接累积 COM 引用
+        if self._com_initialized and pythoncom is not None:
+            try:
+                pythoncom.CoUninitialize()
+            except Exception:  # noqa: BLE001
+                pass
+            finally:
+                self._com_initialized = False

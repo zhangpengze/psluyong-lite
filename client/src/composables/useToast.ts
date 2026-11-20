@@ -9,9 +9,9 @@
 
 import { ref } from 'vue'
 
-export type ToastType = 'success' | 'warning' | 'error' | 'info'
+type ToastType = 'success' | 'warning' | 'error' | 'info'
 
-export interface ToastItem {
+interface ToastItem {
   id: number
   type: ToastType
   text: string

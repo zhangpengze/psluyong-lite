@@ -29,7 +29,7 @@ describe('HistoryPanel（拆分后）', () => {
       props: { version: 0, config: null, templates: [], partners: [] },
     })
     expect(wrapper.findAll('.range-chip').map((c) => c.text())).toEqual(['今天', '近 7 天', '近 30 天', '全部'])
-    expect(wrapper.find('input[placeholder="搜索作者 / 标题 / 模板"]').exists()).toBe(true)
+    expect(wrapper.find('input[placeholder="搜索作者 / 标题 / 模板 / 合作伙伴"]').exists()).toBe(true)
     expect(wrapper.findAll('.fchip')).toHaveLength(3)
   })
 })

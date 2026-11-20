@@ -52,7 +52,7 @@ async function copyPath() {
   <!-- 生成中只留一行关键警告；心跳过期时追加一句。
        配置缺项不在这里重复：那句话就在主按钮上（按钮自己变成「去配置：…」），
        同一个窗口里两处说一件事只会让 360px 更挤。 -->
-  <div v-if="busy" class="busy-line">
+  <div v-if="busy" class="busy-line" role="status">
     <svg class="bl-spin" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
       <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-dasharray="26 14" stroke-linecap="round" />
     </svg>
@@ -61,7 +61,7 @@ async function copyPath() {
   </div>
 
   <!-- 结果条：成功/失败都压成一行，注意事项折叠 -->
-  <div v-if="result" ref="rbarEl" class="rbar" :class="result.ok ? 'ok' : 'fail'">
+  <div v-if="result" ref="rbarEl" class="rbar" :class="result.ok ? 'ok' : 'fail'" role="status">
     <template v-if="result.ok">
       <span class="rb-ico">
         <svg viewBox="0 0 16 16" width="9" height="9">

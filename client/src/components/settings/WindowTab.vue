@@ -11,7 +11,7 @@ defineProps<{
   <div class="field">
     <label>主窗置顶</label>
     <label class="switch">
-      <input v-model="form.always_on_top" type="checkbox" />
+      <input v-model="form.always_on_top" type="checkbox" aria-label="主窗置顶" />
       <span class="sw" />
       <span>{{ form.always_on_top ? '开' : '关' }}</span>
     </label>
@@ -20,7 +20,7 @@ defineProps<{
   <div class="field">
     <label>拖到边缘自动贴边</label>
     <label class="switch">
-      <input v-model="form.auto_dock" type="checkbox" />
+      <input v-model="form.auto_dock" type="checkbox" aria-label="拖到边缘自动贴边" />
       <span class="sw" />
       <span>{{ form.auto_dock ? '开' : '关' }}</span>
     </label>
@@ -29,7 +29,7 @@ defineProps<{
   <div class="field">
     <label>关闭主窗时</label>
     <label class="switch">
-      <input v-model="form.close_to_tray" type="checkbox" />
+      <input v-model="form.close_to_tray" type="checkbox" aria-label="关闭主窗时" />
       <span class="sw" />
       <span>{{ form.close_to_tray ? '隐藏到托盘' : '直接退出' }}</span>
     </label>

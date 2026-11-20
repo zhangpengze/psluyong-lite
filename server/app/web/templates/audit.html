@@ -9,7 +9,7 @@
     <div class="sub">删除、恢复、导出、重推与登录记录 · 共 {{ total }} 条</div>
   </div>
   <div class="actions">
-    <a class="btn ghost" href="{{ url_for('web.records') }}">回到记录页</a>
+    <a class="btn ghost" href="{{ url_for('web.dashboard') }}">返回数据概览</a>
   </div>
 </div>
 
@@ -46,7 +46,8 @@
         </thead>
         <tbody>
           {% for r in rows %}
-            <tr>
+            {# 登录成功占流水大头，整行弱化（row-mute），让删除/失败/导出更显眼 #}
+            <tr{% if r.action == 'login_success' %} class="row-mute"{% endif %}>
               <td class="num">{{ r.at|localtime('%Y-%m-%d %H:%M:%S') }}</td>
               <td class="audit-actor">{{ r.actor }}</td>
               <td>

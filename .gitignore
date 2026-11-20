@@ -37,3 +37,6 @@ deploy/nas/data/
 .coverage
 .coverage.*
 htmlcov/
+
+# 本地开发一次性脚本（造数/清库等），行为具破坏性，不入库；需要时本地自建
+_seed_dashboard.py

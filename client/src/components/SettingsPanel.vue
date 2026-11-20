@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { api, type ClientConfig, type PsInfo, type TemplateItem } from '../api/sidecar'
 import { useToast } from '../composables/useToast'
 import { useConfirm } from '../composables/useConfirm'
 import { isHttpUrl, isServerUrlConfigured, isWinAbsPath } from '../utils/validate'
+import { closeCurrentWindow, hasTauri, listenCloseWhileSettingsDirty, setSettingsDirty } from '../api/windowCtl'
 import AccountTab from './settings/AccountTab.vue'
 import TemplatesTab from './settings/TemplatesTab.vue'
 import GenerateTab from './settings/GenerateTab.vue'
@@ -20,7 +21,7 @@ const props = defineProps<{
 const emit = defineEmits<{ saved: [ClientConfig]; 'templates-changed': [] }>()
 
 const { toast } = useToast()
-const { confirmState } = useConfirm()
+const { confirm, confirmState } = useConfirm()
 
 function flash(text: string, type: 'success' | 'warning' | 'error' = 'success') {
   toast(text, type)
@@ -141,31 +142,34 @@ watch(
   { immediate: true },
 )
 
+/**
+ * 保存前校验：按顺序找第一个不通过的字段，切到对应分组并把焦点落上去。
+ * 各输入在子组件里带了 data-focus-field 锚点（见 AccountTab / AdvancedTab）。
+ */
+const validations: { ok: () => boolean; field: string; tab: Tab; msg: string }[] = [
+  { ok: () => nameOk.value, field: 'employee_name', tab: 'account', msg: '请填写你的姓名，主管后台按姓名统计' },
+  { ok: () => urlOk.value, field: 'server_url', tab: 'account', msg: '服务器地址应以 http:// 开头' },
+  { ok: () => outputDirOk.value, field: 'output_dir', tab: 'advanced', msg: '输出目录不是完整路径，应以盘符（如 D:\\）开头' },
+  { ok: () => templateDirOk.value, field: 'template_dir', tab: 'advanced', msg: '模板目录不是完整路径，应以盘符（如 D:\\）开头' },
+  { ok: () => psPathOk.value, field: 'ps_path', tab: 'advanced', msg: 'Photoshop 路径不是完整路径，应以盘符（如 C:\\）开头' },
+]
+
+function focusFirstError(field: string) {
+  nextTick(() => {
+    const el = document.querySelector<HTMLElement>(`[data-focus-field="${field}"]`)
+    el?.focus()
+    el?.scrollIntoView({ block: 'center' })
+  })
+}
+
 async function save() {
-  if (!nameOk.value) {
-    flash('请填写你的姓名，主管后台按姓名统计', 'error')
-    tab.value = 'account'
-    return
-  }
-  if (!urlOk.value) {
-    flash('服务器地址应以 http:// 开头', 'error')
-    tab.value = 'account'
-    return
-  }
-  if (!outputDirOk.value) {
-    flash('输出目录不是完整路径，应以盘符（如 D:\\）开头', 'error')
-    tab.value = 'advanced'
-    return
-  }
-  if (!templateDirOk.value) {
-    flash('模板目录不是完整路径，应以盘符（如 D:\\）开头', 'error')
-    tab.value = 'advanced'
-    return
-  }
-  if (!psPathOk.value) {
-    flash('Photoshop 路径不是完整路径，应以盘符（如 C:\\）开头', 'error')
-    tab.value = 'advanced'
-    return
+  for (const v of validations) {
+    if (!v.ok()) {
+      flash(v.msg, 'error')
+      tab.value = v.tab
+      focusFirstError(v.field)
+      return
+    }
   }
 
   saving.value = true
@@ -236,6 +240,33 @@ onMounted(() => {
   void loadDiag()
 })
 onUnmounted(() => window.removeEventListener('keydown', onKeydown))
+
+// ==================== 未保存改动：关窗前拦截确认（仅桌面端 Tauri）====================
+// dirty 同步给 Rust：关窗时若为 true，Rust 拦下 CloseRequested 并发事件到这里弹确认；
+// 保存 / 重置后 dirty 变 false，Rust 自动放行。非 Tauri 环境全部 no-op。
+watch(dirty, (v) => {
+  if (hasTauri()) setSettingsDirty(v).catch(() => {})
+})
+
+async function handleDirtyClose() {
+  const ok = await confirm({
+    title: '有未保存的改动',
+    message: '你修改了设置但还没保存，现在关闭会丢弃这些改动。',
+    danger: true,
+    confirmText: '丢弃并关闭',
+    cancelText: '继续编辑',
+  })
+  if (!ok) return
+  // 先放行再关：Rust 看到 dirty=false 就不再拦截，窗口走正常关闭流程
+  await setSettingsDirty(false).catch(() => {})
+  await closeCurrentWindow().catch(() => {})
+}
+
+onMounted(() => {
+  // 重开设置窗时重置一次：上一轮若异常退出可能留下脏标志
+  if (hasTauri()) setSettingsDirty(false).catch(() => {})
+  listenCloseWhileSettingsDirty(handleDirtyClose)
+})
 </script>
 
 <template>
@@ -256,7 +287,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 
     <!-- 五个分组各拆一个子组件：卡片壳与切换留在这里 -->
     <div v-if="tab === 'account'" class="card">
-      <AccountTab :form="form" :server-ok="serverOk" />
+      <AccountTab :form="form" :server-ok="serverOk" @submit="save" />
     </div>
 
     <div v-else-if="tab === 'templates'" class="card">

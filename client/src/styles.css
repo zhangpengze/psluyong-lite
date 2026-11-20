@@ -19,7 +19,6 @@
   /* 玻璃面：头部/底栏用实色，内容卡片用半透明玻璃 */
   --surface: rgba(255, 255, 255, 0.05);
   --surface-2: rgba(255, 255, 255, 0.07);
-  --surface-strong: rgba(255, 255, 255, 0.09);
   --surface-solid: #101524;
   --surface-hover: rgba(255, 255, 255, 0.08);
   --fill: rgba(255, 255, 255, 0.06);
@@ -27,12 +26,11 @@
 
   --border: rgba(148, 180, 255, 0.13);
   --border-strong: rgba(148, 180, 255, 0.26);
-  --highlight: rgba(255, 255, 255, 0.3);
   --highlight-soft: rgba(255, 255, 255, 0.1);
 
   --text: #e9eef9;
   --muted: #8d9ab5;
-  --faint: #5b6883;
+  --faint: #737e9d; /* 对比度修复：在 --surface-solid (#101524) 上原 #717e9a 仅 4.46:1 差一点过 AA，微调至 4.50:1；--bg 上仍 4.74:1，且比 --muted 暗，视觉层级不变 */
 
   --primary: #4d86ff;
   --primary-hover: #6c9dff;
@@ -46,11 +44,21 @@
   --err: #f87171;
   --err-soft: rgba(248, 113, 113, 0.13);
 
+  /* 图标/徽章在彩色底上的文字色；深色主题彩色底偏亮用深字，浅色主题彩色底偏深用白字 */
+  --on-ok: #06281c;
+  --on-warn: #3d2a05;
+  --on-err: #3d0a0a;
+  /* 灯箱始终压在暗色遮罩上，文字色与主题无关 */
+  --on-scrim: #e9eef9;
+  --on-scrim-soft: rgba(233, 238, 249, 0.65);
+  --logo-end: #7a4dff;
   --shadow: 0 12px 34px rgba(0, 0, 0, 0.55);
   --shadow-soft: 0 4px 16px rgba(0, 0, 0, 0.32);
   --shadow-btn: 0 2px 10px rgba(77, 134, 255, 0.28);
 
-  --kbd-bg: rgba(255, 255, 255, 0.08);
+  --kbd-bg: rgba(255, 255, 255, 0.14);
+  --kbd-border: rgba(255, 255, 255, 0.18);
+  --kbd-color: rgba(255, 255, 255, 0.85);
   --scrim: rgba(5, 8, 15, 0.78);
 }
 
@@ -62,7 +70,6 @@
 
   --surface: rgba(255, 255, 255, 0.62);
   --surface-2: rgba(30, 42, 80, 0.06);
-  --surface-strong: rgba(255, 255, 255, 0.8);
   --surface-solid: #ffffff;
   --surface-hover: rgba(255, 255, 255, 0.92);
   --fill: rgba(255, 255, 255, 0.7);
@@ -70,12 +77,11 @@
 
   --border: rgba(30, 42, 80, 0.12);
   --border-strong: rgba(29, 78, 216, 0.32);
-  --highlight: rgba(255, 255, 255, 0.9);
   --highlight-soft: rgba(255, 255, 255, 0.5);
 
   --text: #1c2434;
   --muted: #5c6b84;
-  --faint: #8494ad;
+  --faint: #636e86; /* 对比度修复：原 #8494ad 仅 2.7:1，小字过不了 AA，压到 4.6:1 仍比 --muted 浅 */
 
   --primary: #1d4ed8;
   --primary-hover: #1b45c4;
@@ -89,11 +95,18 @@
   --err: #dc2626;
   --err-soft: rgba(220, 38, 38, 0.08);
 
+  --on-ok: #ffffff;
+  --on-warn: #ffffff;
+  --on-err: #ffffff;
+  --on-scrim: #e9eef9;
+  --on-scrim-soft: rgba(233, 238, 249, 0.65);
+  --logo-end: #7a4dff;
   --shadow: 0 12px 30px rgba(30, 42, 80, 0.14);
   --shadow-soft: 0 4px 14px rgba(30, 42, 80, 0.08);
   --shadow-btn: 0 2px 10px rgba(29, 78, 216, 0.22);
 
-  --kbd-bg: rgba(30, 42, 80, 0.06);
+  --kbd-bg: rgba(29, 78, 216, 0.08);
+  --kbd-border: rgba(29, 78, 216, 0.18);
   --scrim: rgba(20, 28, 48, 0.45);
 }
 
@@ -145,6 +158,39 @@ a {
   border-radius: 7px;
 }
 
+/* 仅读屏可见：应用 h1 等语义元素，不占视觉空间 */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* 跳到主内容：平时移出可视区，Tab 聚焦时滑入（动画时长受全局 reduced-motion 约束） */
+.skip-link {
+  position: fixed;
+  top: 8px;
+  left: 8px;
+  z-index: 300;
+  padding: 6px 12px;
+  background: var(--primary);
+  color: var(--on-primary);
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+  transform: translateY(-160%);
+  transition: transform 0.2s ease;
+}
+.skip-link:focus-visible {
+  transform: translateY(0);
+}
+
 /* ============ 壁纸层：静态径向渐变（v3 移除动画光斑，降噪省 GPU）============ */
 .wallpaper {
   position: fixed;
@@ -188,10 +234,10 @@ a {
   width: 21px;
   height: 21px;
   border-radius: 7px;
-  background: linear-gradient(135deg, var(--primary), #7a4dff);
+  background: linear-gradient(135deg, var(--primary), var(--logo-end));
   display: grid;
   place-items: center;
-  color: #fff;
+  color: var(--on-primary);
   font-size: 11px;
   font-weight: 700;
   flex: 0 0 auto;
@@ -280,6 +326,10 @@ a {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  /* 为吸顶的 .rec-head（记录窗）和吸底的 .save-bar（设置窗）留位：
+     键盘聚焦 / scrollIntoView 滚到目标时，不会被 sticky 条盖住。 */
+  scroll-padding-top: 44px;
+  scroll-padding-bottom: 56px;
 }
 .body::-webkit-scrollbar {
   width: 7px;
@@ -364,13 +414,7 @@ a {
   align-items: center;
   gap: 7px;
 }
-.card h3 .sub {
-  font-weight: 400;
-  font-size: 11px;
-  color: var(--muted);
-  margin-left: auto;
-  font-variant-numeric: tabular-nums;
-}
+
 @keyframes rise {
   from {
     opacity: 0;
@@ -398,15 +442,6 @@ a {
   margin-bottom: 4px;
 }
 .field > label .req {
-  color: var(--err);
-}
-.field > label .counter {
-  margin-left: auto;
-  font-size: 10.5px;
-  color: var(--faint);
-  font-variant-numeric: tabular-nums;
-}
-.field > label .counter.over {
   color: var(--err);
 }
 
@@ -443,6 +478,11 @@ select {
   background-position: right 9px center;
   background-size: 11px;
   cursor: pointer;
+}
+/* 原生下拉选项显式着色：Windows 暗色下默认白底黑字，仅靠 color-scheme 不够稳 */
+select option {
+  background: var(--surface-solid);
+  color: var(--text);
 }
 :root[data-theme='light'] select {
   background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='%235c6b84' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
@@ -533,8 +573,11 @@ textarea::placeholder {
 .btn-fill {
   position: absolute;
   inset: 0 auto 0 0;
+  width: 100%;
+  transform-origin: left center;
   background: rgba(255, 255, 255, 0.22);
-  transition: width 0.4s ease;
+  /* 用 scaleX 而不是 width：只动画 transform，不触发布局重排，按钮文案不会被挤动 */
+  transition: transform 0.4s ease;
 }
 .btn-label {
   position: relative;
@@ -616,28 +659,18 @@ textarea::placeholder {
   border-radius: 8px;
 }
 
-.btnrow {
-  display: flex;
-  gap: 7px;
-}
-.btnrow .btn {
-  flex: 1;
-}
-
 kbd {
   font-family: inherit;
   font-size: 10px;
   font-weight: 600;
   padding: 1px 5px;
   border-radius: 5px;
-  background: rgba(255, 255, 255, 0.14);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  color: rgba(255, 255, 255, 0.85);
+  background: var(--kbd-bg);
+  border: 1px solid var(--kbd-border);
+  color: var(--kbd-color);
   line-height: 1.5;
 }
 :root[data-theme='light'] kbd {
-  background: rgba(29, 78, 216, 0.08);
-  border-color: rgba(29, 78, 216, 0.18);
   color: var(--primary);
 }
 
@@ -682,15 +715,15 @@ kbd {
 }
 .result.ok .head .ico {
   background: var(--ok);
-  color: #06281c;
+  color: var(--on-ok);
 }
 .result.fail .head .ico {
   background: var(--err);
-  color: #3d0a0a;
+  color: var(--on-err);
 }
 .result.warn .head .ico {
   background: var(--warn);
-  color: #3d2a05;
+  color: var(--on-warn);
 }
 
 /* 配置缺失提示已并入主按钮（.btn-setup）：不再单独占一条横幅。
@@ -747,11 +780,11 @@ kbd {
 }
 .rbar.ok .rb-ico {
   background: var(--ok);
-  color: #06281c;
+  color: var(--on-ok);
 }
 .rbar.fail .rb-ico {
   background: var(--err);
-  color: #3d0a0a;
+  color: var(--on-err);
 }
 /* 文件名：点击复制路径，悬停下划线提示 */
 .rbar .rb-name {
@@ -964,12 +997,6 @@ kbd {
   border-color: color-mix(in srgb, var(--primary) 45%, transparent);
   background: var(--primary-soft);
 }
-.range-more {
-  margin-left: auto;
-  font-size: 11px;
-  color: var(--muted);
-  white-space: nowrap;
-}
 
 /* 自定义日期区间：常驻的两个原生 date 输入。
    原生控件在深色主题下默认是白底黑字，靠 :root 的 color-scheme 让它跟着变；
@@ -1011,6 +1038,11 @@ kbd {
 .dchip:focus {
   outline: none;
   color: var(--text);
+}
+/* 键盘聚焦才显环（:focus-visible 与 :focus 同特异性，写在后面即生效）；鼠标点选不打扰 */
+.dchip:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
 }
 /* 原生日历图标压小一点，否则比 chip 还高 */
 .dchip::-webkit-calendar-picker-indicator {
@@ -1158,14 +1190,28 @@ kbd {
   box-shadow: var(--shadow);
   background: var(--bg-deep);
 }
+/* 大图加载中给个转圈：本地服务出图快，但机械盘冷读第一张时仍会顿一下 */
+.lightbox.loading::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 26px;
+  height: 26px;
+  margin: -15px 0 0 -15px;
+  border: 3px solid rgba(255, 255, 255, 0.85);
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
 .lightbox .lb-caption {
-  color: #e9eef9;
+  color: var(--on-scrim);
   font-size: 12.5px;
   text-align: center;
   max-width: 90vw;
 }
 .lightbox .lb-caption .lb-sub {
-  color: rgba(233, 238, 249, 0.65);
+  color: var(--on-scrim-soft);
   font-size: 11.5px;
   margin-top: 2px;
 }
@@ -1178,7 +1224,7 @@ kbd {
   border: 0;
   border-radius: 50%;
   background: rgba(255, 255, 255, 0.12);
-  color: #fff;
+  color: var(--on-scrim);
   font-size: 19px;
   line-height: 1;
   cursor: pointer;
@@ -1244,7 +1290,8 @@ kbd {
 /* ============ Toast ============ */
 .toast-wrap {
   position: fixed;
-  top: 44px; /* 头部下方，避免遮挡单行头部 */
+  /* 记录窗/设置窗无头部（.bare），默认贴近顶部；主窗有 36px 头部，见下方覆盖 */
+  top: 12px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 120;
@@ -1255,6 +1302,10 @@ kbd {
   pointer-events: none;
   width: max-content;
   max-width: min(92vw, 400px);
+}
+/* 主窗有 36px 头部，toast 落到头部下方避免遮挡；记录窗/设置窗无头部，用默认 12px */
+.app[data-window='main'] ~ .toast-wrap {
+  top: 44px;
 }
 .toast {
   pointer-events: auto;
@@ -1655,7 +1706,7 @@ button.link {
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: #fff;
+  background: var(--on-primary);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
   transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -1691,9 +1742,16 @@ button.link {
   height: 16px;
   border-radius: 50%;
   background: var(--primary);
-  border: 2px solid #fff;
+  border: 2px solid var(--on-primary);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
   cursor: pointer;
+}
+/* 键盘聚焦滑块时给 thumb 一圈光晕，替代被清掉的默认 outline；鼠标聚焦不显示 */
+.slider-row input[type='range']:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 4px var(--primary-soft);
+}
+.slider-row input[type='range']:focus-visible::-moz-range-thumb {
+  box-shadow: 0 0 0 4px var(--primary-soft);
 }
 .slider-row .range-val {
   min-width: 30px;
@@ -1838,10 +1896,10 @@ button.link {
   color: var(--faint);
   font-weight: 700;
 }
-.rec-filters .spacer {
-  flex: 1;
-}
+/* 计数右贴用 margin-left:auto（不放假 spacer）：筛选行折行时 spacer 会单独占一行，
+   把计数顶到下行行首；auto 外边距无论是否折行都把计数压在该行最右 */
 .rec-filters .rf-count {
+  margin-left: auto;
   font-size: 11px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
@@ -1873,6 +1931,10 @@ button.link {
   outline: none;
   color: var(--text);
   border-color: color-mix(in srgb, var(--primary) 50%, transparent);
+}
+.fchip:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
 }
 .fchip option {
   background: var(--surface-solid);
@@ -1911,6 +1973,11 @@ button.link {
 .rec-row {
   border-bottom: 1px solid var(--border);
   transition: background 0.14s ease;
+  /* 长列表：屏外行跳过渲染，只估一个占位高度（渲染过的会缓存真实高度）。
+     记录窗一次铺几百条时首帧与滚动更顺；主窗自适应只在 route==='main'
+     量高度、记录窗不量，因此这里估高不会干扰主窗。 */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 46px;
 }
 .rec-row:last-child {
   border-bottom: 0;
@@ -2092,5 +2159,13 @@ button.link {
   }
   .sk {
     animation: none;
+  }
+  /* 加载/处理中的转圈是功能性运动：不是装饰，reduced-motion 下保留但降速，
+     否则动效敏感用户看不到"正在进行"的状态指示 */
+  .busy-line .bl-spin,
+  .search .s-clear.spinning svg,
+  .empty.booting .e-ico svg {
+    animation-duration: 1.6s !important;
+    animation-iteration-count: infinite !important;
   }
 }

@@ -15,8 +15,6 @@
  * （queue_flush），窗口这边错了也不会真的提交两遍。
  */
 
-export type WindowRoute = 'main' | 'history' | 'settings'
-
 /**
  * 这个窗口是不是"队列的主人"。
  *

@@ -9,7 +9,7 @@
     <h1>每日日报</h1>
     <div class="sub">
       每天 {{ report_schedule }} 推送当日快报，次日 {{ final_schedule }} 自动核对并补推「终版」
-      （18:00 之后补录的记录在终版里）· 这里可回看历史
+      （{{ report_schedule }} 之后补录的记录在终版里）· 这里可回看历史
     </div>
   </div>
   <div class="actions">
@@ -32,7 +32,7 @@
         {% for f in files %}
           {% set st = statuses.get(f[:-3]) %}
           <a href="{{ url_for('web.reports', file=f) }}"
-             {% if f == selected %}aria-current="true"{% endif %}>
+             {% if f == selected %}aria-current="page"{% endif %}>
             <span>{{ f[:-3] }}</span>
             {% if st %}
               <span class="tag {{ 'ok' if st.pushed else 'bad' }}">

@@ -30,7 +30,6 @@
   --green-line: #a7f3d0;
   --orange: #b45309;
   --orange-soft: #fffbeb;
-  --orange-line: #fde68a;
   --red: #b91c1c;
   --red-soft: #fef2f2;
   --red-line: #fecaca;
@@ -77,7 +76,6 @@
     --green-line: rgba(52, 211, 153, .3);
     --orange: #fbbf24;
     --orange-soft: rgba(251, 191, 36, .13);
-    --orange-line: rgba(251, 191, 36, .3);
     --red: #f87171;
     --red-soft: rgba(248, 113, 113, .13);
     --red-line: rgba(248, 113, 113, .3);
@@ -119,7 +117,6 @@
   --green-line: rgba(52, 211, 153, .3);
   --orange: #fbbf24;
   --orange-soft: rgba(251, 191, 36, .13);
-  --orange-line: rgba(251, 191, 36, .3);
   --red: #f87171;
   --red-soft: rgba(248, 113, 113, .13);
   --red-line: rgba(248, 113, 113, .3);
@@ -237,6 +234,21 @@ code {
 
 .main { flex: 1; padding: 24px 28px 48px; min-width: 0; }
 
+/* 761–1100px 中间档收窄主区内边距：1024 视口下主区恰好与宽表 min-width 同宽，
+   合作伙伴明细表最右「状态」列会被临界裁掉，让出 24px 后放得下 */
+@media (max-width: 1100px) {
+  .main { padding: 20px 16px 40px; }
+}
+
+/* 桌面端侧栏吸顶：长页面（记录列表一屏装不下）向下滚动时，
+   导航 / 主题切换 / 退出登录不再跟着内容滚出视口 */
+@media (min-width: 761px) {
+  .sidebar {
+    position: sticky; top: 0; align-self: flex-start;
+    height: 100vh; height: 100dvh; overflow-y: auto;
+  }
+}
+
 .page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 18px; flex-wrap: wrap; }
 .page-head h1 { margin: 0; font-size: 21px; font-weight: 700; color: var(--text-strong); }
 .page-head .sub { color: var(--muted); font-size: 13px; margin-top: 2px; }
@@ -251,13 +263,16 @@ code {
   padding: 18px 20px;
 }
 .card h2 { margin: 0 0 14px; font-size: 14px; font-weight: 700; color: var(--text); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; }
-.card.flush { padding: 0; overflow: hidden; }
-.card.flush h2 { margin: 0; padding: 16px 20px 12px; }
 
 .grid { display: grid; gap: 14px; }
-.grid-4 { grid-template-columns: repeat(auto-fit, minmax(168px, 1fr)); }
+/* 固定 4 列：与下方 grid-2 同一理由——auto-fit 在 796–978px 视口会断成 3+1，
+   一张卡片孤零零挂第二行；≥1000px 主区宽度够 4×168+3×14，再往下直接 2×2 */
+.grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 1000px) {
+  .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 /* 固定两列：auto-fit 在宽屏会挤成 3 列，把 4 张卡片拆成 3+1，很难看 */
-.grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
 @media (max-width: 900px) {
   .grid-2 { grid-template-columns: 1fr; }
 }
@@ -274,19 +289,9 @@ code {
 .kpi .label { color: var(--muted); font-size: 12.5px; }
 .kpi .value { font-size: 27px; font-weight: 700; line-height: 1.2; margin-top: 4px; font-variant-numeric: tabular-nums; color: var(--text-strong); }
 .kpi .hint { font-size: 12px; color: var(--muted); margin-top: 2px; }
-.kpi.green .value { color: var(--green); }
-.kpi.red .value { color: var(--red); }
-.kpi.blue .value { color: var(--primary); }
-
-/* 可点击的 KPI（失败数 → 直接筛出失败列表） */
-a.kpi { text-decoration: none; transition: border-color .15s ease, transform .15s ease; }
-a.kpi:hover { border-color: var(--line-strong); text-decoration: none; }
-a.kpi::after {
-  content: '查看 ›';
-  position: absolute; right: 16px; bottom: 14px; font-size: 12px; color: var(--primary);
-  opacity: 0; transition: opacity .15s ease;
-}
-a.kpi:hover::after, a.kpi:focus-visible::after { opacity: 1; }
+.kpi .value a { color: inherit; text-decoration: none; }
+.kpi .value a::after { content: " →"; color: var(--primary); font-size: 0.5em; font-weight: 400; }
+.kpi .value a:hover { color: var(--primary); text-decoration: underline; }
 
 /* ===== 表格 ===== */
 table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
@@ -306,7 +311,6 @@ table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
   box-shadow: inset 18px 0 14px -14px rgba(15, 23, 42, .5),
               inset -18px 0 14px -14px rgba(15, 23, 42, .5);
 }
-.table-wrap.short { max-height: none; }
 .table-wrap table { min-width: 760px; }
 
 th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--line); vertical-align: middle; }
@@ -320,6 +324,8 @@ th {
 tbody tr:hover td { background: var(--primary-soft); }
 tbody tr:last-child td { border-bottom: 0; }
 td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* 伙伴明细表「最近活跃」列：次要信息弱化显示，与表头 --muted 体系对齐 */
+td.muted { color: var(--muted); }
 td.mono { font-family: "SFMono-Regular", Consolas, monospace; font-size: 12.5px; color: var(--muted); white-space: nowrap; }
 td.clip { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -343,7 +349,6 @@ table.records-table .err-inline { max-width: 130px; }
 .tag.ok { background: var(--green-soft); color: var(--green); }
 .tag.bad { background: var(--red-soft); color: var(--red); }
 .tag.warn { background: var(--orange-soft); color: var(--orange); }
-.tag.blue { background: var(--primary-soft); color: var(--primary); }
 .tag.mute { background: var(--card-sub); color: var(--muted); }
 
 /* ===== 表单 ===== */
@@ -463,22 +468,6 @@ tr.detail-row td { background: var(--card-sub); padding: 0; }
 .bar-fill { background: linear-gradient(90deg, var(--bar-from), var(--bar-to)); height: 100%; border-radius: 5px; min-width: 2px; }
 .bar-row .val { text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }
 
-/* 7 天趋势：柱子高度按百分比算，父容器给足高度并让柱子区独立撑开，
-   标题与数值不再和柱子抢空间（旧版峰值柱会顶到标题上） */
-.spark { display: flex; align-items: flex-end; gap: 6px; height: 132px; }
-.spark .col { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 4px; height: 100%; min-width: 0; }
-.spark .bar-area { flex: 1; width: 100%; display: flex; align-items: flex-end; justify-content: center; }
-.spark .bar {
-  width: 100%; max-width: 34px;
-  background: linear-gradient(180deg, var(--bar-from), var(--bar-to));
-  border-radius: 4px 4px 0 0; min-height: 3px;
-  transition: filter .15s ease;
-}
-.spark .bar.zero { background: var(--bar-track); }
-.spark .col:hover .bar:not(.zero) { filter: brightness(1.14); }
-.spark .lbl { font-size: 10.5px; color: var(--muted); white-space: nowrap; }
-.spark .cnt { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; height: 14px; }
-
 /* ===== 提示 ===== */
 .flash { padding: 10px 14px; border-radius: 10px; margin-bottom: 14px; font-size: 13.5px; }
 .flash.error { background: var(--red-soft); color: var(--red); border: 1px solid var(--red-line); }
@@ -526,6 +515,13 @@ tr.detail-row td { background: var(--card-sub); padding: 0; }
 }
 .lightbox.open, .modal.open { display: flex; }
 .lightbox img { max-width: 92vw; max-height: 88vh; border-radius: 10px; box-shadow: 0 24px 60px rgba(0, 0, 0, .5); }
+/* 灯箱大图加载中给个转圈：NAS 内网原图慢，黑屏无反馈会让人以为卡死 */
+.lightbox.loading::after {
+  content: ""; position: absolute; top: 50%; left: 50%;
+  width: 28px; height: 28px; margin: -16px 0 0 -16px;
+  border: 3px solid rgba(255, 255, 255, .85); border-right-color: transparent;
+  border-radius: 50%; animation: spin .7s linear infinite;
+}
 .lightbox .close, .modal .close {
   position: absolute; top: 16px; right: 20px;
   background: transparent; border: 0; color: #fff; font-size: 30px; line-height: 1;
@@ -562,6 +558,7 @@ tr.detail-row td { background: var(--card-sub); padding: 0; }
 .sys-status.bad { color: var(--red); }
 .sys-status.off { color: var(--muted); }
 .sys-metric { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+.sys-foot { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); font-size: 12px; color: var(--muted); }
 .card-link { font-size: 12.5px; font-weight: 400; }
 
 /* ===== 登录 ===== */
@@ -579,6 +576,15 @@ tr.detail-row td { background: var(--card-sub); padding: 0; }
 .login-card .btn { width: 100%; padding: 10px; margin-top: 6px; }
 .login-card .pw-wrap { position: relative; }
 .login-card .pw-wrap input { padding-right: 46px; }
+/* 登录内联校验错误（表单 novalidate，错误走内联而非原生气泡） */
+.login-card .field-error { color: var(--red); font-size: 12px; margin-top: 4px; }
+.login-card .field-error[hidden] { display: none; }
+.login-card.was-validated input:invalid { border-color: var(--red); }
+
+/* 错误页（404/500）：大号状态码 + 一行说明，复用登录卡片容器 */
+.login-card.err-card { text-align: center; }
+.err-code { font-size: 44px; font-weight: 800; color: var(--primary); line-height: 1; }
+.err-msg { color: var(--muted); margin: 10px 0 20px; }
 .pw-toggle {
   position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
   border: 0; background: transparent; color: var(--muted); cursor: pointer;
@@ -600,11 +606,13 @@ pre.report {
   padding: 7px 10px; border-radius: 7px; font-size: 13px; color: var(--text);
 }
 .report-list a:hover { background: var(--card-sub); text-decoration: none; }
-.report-list a[aria-current="true"] { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
+.report-list a[aria-current="page"] { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
 .reports-layout { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 14px; align-items: start; }
 
 /* ===== 操作日志 ===== */
 .audit-actor { font-weight: 600; }
+/* 「登录成功」量大价低：整行弱化，删除 / 登录失败 / 导出 / 重推才是一眼要找的行 */
+tr.row-mute td { color: var(--muted); }
 
 /* ===== 数据概览（合作伙伴视角）===== */
 .updated { color: var(--muted); }
@@ -630,6 +638,8 @@ pre.report {
 .trend-grid { stroke: var(--line); stroke-width: 0.5; }
 .trend-ylbl, .trend-lbl, .trend-val { font-size: 11px; fill: var(--muted); }
 .trend-val { font-variant-numeric: tabular-nums; }
+.trend-avg { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 4 3; opacity: 0.8; }
+.trend-avg-lbl { font-size: 11px; fill: var(--muted); }
 .trend-empty { padding: 44px 0; text-align: center; color: var(--muted); font-size: 13px; }
 
 td.r, th.r { text-align: right; }
@@ -736,6 +746,10 @@ tr.partner-row.flash-row td { animation: row-flash 1.8s ease-out; }
 
   /* 系统状态卡：窄屏指标换到第二行，别和组件名挤在一列 */
   .sys-metric { margin-left: 26px; }
+
+  /* 详情行是宽表（记录表 min-width 1060px）里的一格，宽度跟着表格走；
+     窄屏下按可视宽度收窄，字段网格重排，看详情不用再横向滚动 */
+  .detail-body { max-width: calc(100vw - 88px); }
 }
 
 /* ===== 打印：主管要把记录页打出来存档 ===== */

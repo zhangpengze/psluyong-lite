@@ -15,7 +15,7 @@ import { useToast } from './useToast'
 import { localDateKey } from '../utils/history'
 import { ownsQueue } from '../utils/windowRole'
 
-export interface SidecarStatusOptions {
+interface SidecarStatusOptions {
   /** 主题以服务端配置为准：refreshStatus 拿到新配置后由这里判「变没变」 */
   theme: Ref<'dark' | 'light'>
   applyTheme: (t: 'dark' | 'light') => void

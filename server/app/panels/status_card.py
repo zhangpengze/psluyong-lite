@@ -10,7 +10,7 @@ from html import escape
 _STATUS_WORD = {"ok": "正常", "warn": "警告", "bad": "异常", "off": "未配置"}
 
 
-def status_html(s: dict) -> str:
+def status_html(s: dict, updated_at: str = "") -> str:
     """一张卡五行组件：状态点 + 组件名 · 状态 + 右侧真实指标。"""
     from ..status import SYS_COMPONENTS
 
@@ -26,7 +26,8 @@ def status_html(s: dict) -> str:
             f'<span class="sys-metric">{escape(row.get("detail") or "-")}</span>'
             "</div>"
         )
+    foot = f'<div class="sys-foot">状态更新于 {escape(updated_at)}</div>' if updated_at else ""
     return (
         '<div class="card"><h2>系统状态<a class="card-link" href="/audit">操作日志</a></h2>'
-        '<div class="sys-rows">' + "".join(rows) + "</div></div>"
+        '<div class="sys-rows">' + "".join(rows) + "</div>" + foot + "</div>"
     )

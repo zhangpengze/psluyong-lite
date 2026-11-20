@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import csv
 import io
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
+from ..config import Config
 from ..models import STATUS_SUCCESS
 
 # CSV 导出列（顺序即表头）。中文表头给 Excel 用户看，列名保持与模型字段一致
@@ -43,6 +46,26 @@ def _csv_safe(value) -> str:
     return text
 
 
+def _local_time(iso: str | None) -> str:
+    """提交时间与页面同一口径：库里是 UTC ISO，导出按配置时区显示。
+
+    直接导原始 ISO 的话，主管拿 CSV 和页面对账时所有时间差 8 小时——
+    页面（localtime 过滤器）与导出必须看到同一个钟点。
+    """
+    if not iso:
+        return ""
+    try:
+        dt = datetime.fromisoformat(iso)
+    except ValueError:
+        return iso
+    try:
+        tz = ZoneInfo(Config.TZ)
+    except Exception:  # noqa: BLE001 - 缺 tzdata 时退回系统时区（与页面 localtime 同策略）
+        tz = None
+    local = dt.astimezone(tz) if tz is not None else dt.astimezone()
+    return local.strftime("%Y-%m-%d %H:%M:%S")
+
+
 def write_records_csv(rows) -> str:
     """整表 CSV 文本：UTF-8 BOM + 表头 + 数据行（CRLF，Excel 友好）。"""
     buf = io.StringIO()
@@ -60,6 +83,8 @@ def write_records_csv(rows) -> str:
                 value = round(value / 1000, 1)  # 列头已注明单位是秒
             elif col == "status":
                 value = "成功" if value == STATUS_SUCCESS else "失败"
+            elif col == "created_at":
+                value = _local_time(value)
             row.append(_csv_safe(value))
         writer.writerow(row)
     return buf.getvalue()

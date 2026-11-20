@@ -14,7 +14,6 @@
 from __future__ import annotations
 
 from collections import defaultdict, deque
-from io import BytesIO
 
 import pytest
 

@@ -10,12 +10,12 @@
   <div class="page-head">
     <div>
       <h1>数据概览</h1>
-      <div class="sub"><span id="head-range">{{ ov.range.label }}</span> · 模板调用与合作伙伴活跃度 · <span class="updated" id="last-updated">最后更新于 {{ ov.updated_at }}</span></div>
+      <div class="sub"><span id="head-range">{{ ov.range.label }}</span> · 模板调用与合作伙伴活跃度 · <span id="latest-record">最近记录 {{ ov.latest_record }}</span> · <span class="updated" id="last-updated" aria-live="polite" aria-atomic="true">最后更新于 {{ ov.updated_at }}</span></div>
     </div>
     <div class="actions">
       <a class="btn ghost" id="export-overview" href="/api/v1/stats/overview/export?range={{ ov.range.preset }}{% if ov.range.preset == 'custom' %}&start={{ ov.range.start }}&end={{ ov.range.end }}{% endif %}">导出概览 CSV</a>
       <button type="button" class="btn ghost sm" id="refresh-btn">刷新</button>
-      <a class="btn ghost" id="all-records-link" href="/records?start={{ ov.range.start }}&end={{ ov.range.end }}">查看全部记录</a>
+      <a class="btn ghost" id="all-records-link" href="/records?start={{ ov.range.start }}&end={{ ov.range.end }}">查看该区间记录</a>
     </div>
   </div>
 

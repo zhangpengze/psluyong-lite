@@ -23,7 +23,6 @@
 from __future__ import annotations
 
 import argparse
-import re
 import shutil
 import sqlite3
 import tempfile

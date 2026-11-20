@@ -20,7 +20,7 @@
   <div class="quick-ranges">
     {% for qr in quick_ranges %}
       <a class="chip {{ 'active' if qr.active }}" href="{{ url_for('web.records', start=qr.start, end=qr.end, **filter_args) }}"
-         {% if qr.active %}aria-current="true"{% endif %}>{{ qr.label }}</a>
+         {% if qr.active %}aria-current="page"{% endif %}>{{ qr.label }}</a>
     {% endfor %}
   </div>
   <div class="filter-bar">
@@ -82,8 +82,7 @@
         </thead>
         <tbody>
         {% for r in rows %}
-          <tr class="row-click" data-id="{{ r.id }}"
-              title="点击查看完整详情">
+          <tr class="row-click" data-id="{{ r.id }}">
             <td>
               {% if r.thumb_path %}
                 <img class="thumb" loading="lazy" decoding="async" width="46" height="46"
@@ -109,7 +108,8 @@
             <td>{{ r.partner_name or '-' }}</td>
             <td>{{ r.author }}</td>
             <td class="clip" title="{{ r.title }}">{{ r.title }}</td>
-            <td class="num">{{ ((r.processing_ms or 0) / 1000)|round(1) }}s</td>
+            {# 耗时 0 与详情面板口径一致显示「-」：0.0s 读起来像"瞬间完成"，其实是没计时 #}
+            <td class="num">{% if r.processing_ms %}{{ (r.processing_ms / 1000)|round(1) }}s{% else %}-{% endif %}</td>
             <td>
               <span class="tag {{ 'ok' if r.status == 'success' else 'bad' }}">{{ '成功' if r.status == 'success' else '失败' }}</span>
               {% if r.error_message %}<div class="clip err-inline" title="{{ r.error_message }}">{{ r.error_message }}</div>{% endif %}

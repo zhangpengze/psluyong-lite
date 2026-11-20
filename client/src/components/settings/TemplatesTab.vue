@@ -5,7 +5,7 @@ import { useConfirm } from '../../composables/useConfirm'
 import { useToast } from '../../composables/useToast'
 
 /** 设置 · 模板分组：PSD 上传（点选 + 拖拽）、列表与删除 */
-const props = defineProps<{
+defineProps<{
   templates: TemplateItem[]
 }>()
 const emit = defineEmits<{ 'templates-changed': [] }>()

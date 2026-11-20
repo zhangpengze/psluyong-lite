@@ -11,7 +11,7 @@ import type { ClientConfig, TemplateItem } from '../api/sidecar'
 import { useDraft } from './useDraft'
 import { useToast } from './useToast'
 
-export interface RecordDraftOptions {
+interface RecordDraftOptions {
   templateId: Ref<string>
   partner: Ref<string>
   author: Ref<string>

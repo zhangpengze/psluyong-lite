@@ -45,5 +45,5 @@ def overview_html(ov: dict, limit: int = 20) -> dict:
         "table": table_html(ov, limit),
         "details": [detail_html(ov, p) for p in ov["partners"]],
         "note": note_html(ov, limit),
-        "status": status_html(ov["system"]),
+        "status": status_html(ov["system"], ov["updated_at"]),
     }

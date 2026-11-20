@@ -190,8 +190,6 @@ def test_report_off_when_bot_missing(admin_client, clean_db, sys_dirs, monkeypat
 
 
 def test_report_pushed_is_ok(admin_client, clean_db, sys_dirs, monkeypatch):
-    from server.app.config import Config
-
     _configure_bot(monkeypatch)
     _push_status(sys_dirs, pushed=True)
     rows = _rows(admin_client)
@@ -200,8 +198,6 @@ def test_report_pushed_is_ok(admin_client, clean_db, sys_dirs, monkeypatch):
 
 
 def test_report_missing_status_is_warn(admin_client, clean_db, sys_dirs, monkeypatch):
-    from server.app.config import Config
-
     _configure_bot(monkeypatch)
     rows = _rows(admin_client)
     assert rows["report"]["status"] == "warn"
@@ -209,8 +205,6 @@ def test_report_missing_status_is_warn(admin_client, clean_db, sys_dirs, monkeyp
 
 
 def test_report_failed_is_bad_with_reason(admin_client, clean_db, sys_dirs, monkeypatch):
-    from server.app.config import Config
-
     _configure_bot(monkeypatch)
     _push_status(sys_dirs, pushed=False, message="连接超时")
     rows = _rows(admin_client)
@@ -221,8 +215,6 @@ def test_report_failed_is_bad_with_reason(admin_client, clean_db, sys_dirs, monk
 
 def test_report_final_is_marked(admin_client, clean_db, sys_dirs, monkeypatch):
     """出过终版的日报要能看出来（快报 vs 终版，内容不一样，别让人以为推重了）"""
-    from server.app.config import Config
-
     _configure_bot(monkeypatch)
     _push_status(sys_dirs, pushed=True, final=True)
     rows = _rows(admin_client)

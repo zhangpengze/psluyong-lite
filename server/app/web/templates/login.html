@@ -18,7 +18,7 @@ try {
 <div class="login-wrap">
   <div class="login-card">
     <h1>期刊录用管理系统</h1>
-    <div class="sub">PS 模板批量生成 · 工作日志汇总</div>
+    <div class="sub">PS 模板批量生成 · 工作日志</div>
 
     {% with messages = get_flashed_messages(with_categories=true) %}
       {% if messages %}
@@ -34,20 +34,24 @@ try {
       <div class="flash error" role="alert">{{ locked_message }}</div>
     {% endif %}
 
-    <form method="post" id="login-form">
+    <form method="post" id="login-form" novalidate>
       <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
       <div class="field">
         <label for="username">用户名</label>
         <input type="text" id="username" name="username" value="{{ username }}"
-               autocomplete="username" required autofocus>
+               autocomplete="username" required autofocus
+               aria-describedby="username-msg" aria-invalid="false">
+        <div class="field-error" id="username-msg" hidden></div>
       </div>
       <div class="field">
         <label for="password">密码</label>
         <div class="pw-wrap">
-          <input type="password" id="password" name="password" autocomplete="current-password" required>
+          <input type="password" id="password" name="password" autocomplete="current-password" required
+                 aria-describedby="password-msg" aria-invalid="false">
           <button type="button" class="pw-toggle" id="pw-toggle"
                   aria-label="显示密码" aria-pressed="false" aria-controls="password">显示</button>
         </div>
+        <div class="field-error" id="password-msg" hidden></div>
       </div>
       <button class="btn" type="submit" id="login-submit">登录</button>
     </form>

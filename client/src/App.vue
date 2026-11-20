@@ -91,6 +91,12 @@ function onConfigSaved(next: ClientConfig) {
   broadcastEvent('config-changed', { theme: next.theme }).catch(() => {})
 }
 
+/** 模板上传/删除后：本窗刷新，并广播让其他窗口（主窗的模板下拉）一起刷新 */
+function onTemplatesChanged() {
+  refreshTemplates()
+  broadcastEvent('config-changed', {}).catch(() => {})
+}
+
 function onExported() {
   historyVersion.value += 1
   refreshStatus()
@@ -133,6 +139,10 @@ async function startAfterReady() {
   // 跨窗口同步：设置窗保存后这里刷新主题；主窗生成完成后记录窗刷新
   listenAppEvent('config-changed', () => {
     refreshStatus(true)
+    // 模板与合作伙伴名单也走这个事件：设置窗传了模板/改了名单，
+    // 主窗下拉不能等重启才看见
+    refreshTemplates()
+    refreshDicts()
   })
   listenAppEvent('record-added', () => {
     historyVersion.value += 1
@@ -172,9 +182,12 @@ onMounted(async () => {
 </script>
 
 <template>
+  <a href="#main" class="skip-link">跳到主内容</a>
+  <h1 class="sr-only">期刊录用助手</h1>
+
   <div class="wallpaper" aria-hidden="true" />
 
-  <div class="app">
+  <div class="app" :data-window="route">
     <!-- 主窗头部：logo + 记录/设置入口 + 窗口控件 + 服务器状态（单行） -->
     <AppHeader
       v-if="route === 'main'"
@@ -189,7 +202,7 @@ onMounted(async () => {
       @toggle-theme="toggleTheme"
     />
 
-    <main class="body" :class="{ bare: route !== 'main' }">
+    <main id="main" class="body" :class="{ bare: route !== 'main' }">
       <!-- 启动中：虚线圆旋转，比静态圆更像"还活着"；spin keyframes 与搜索刷新共用 -->
       <div v-if="booting" class="empty booting">
         <span class="e-ico">
@@ -257,7 +270,7 @@ onMounted(async () => {
           :ps="ps"
           :templates="templates"
           @saved="onConfigSaved"
-          @templates-changed="refreshTemplates"
+          @templates-changed="onTemplatesChanged"
         />
       </template>
     </main>

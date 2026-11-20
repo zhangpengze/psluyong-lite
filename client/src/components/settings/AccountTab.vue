@@ -11,6 +11,8 @@ const props = defineProps<{
   /** 外壳 /status 轮询带下来的服务器连通状态 */
   serverOk: boolean
 }>()
+/** form 语义化：Enter 直接保存（与 Ctrl+S 同路），密码框也消掉浏览器的 not-in-form 警告 */
+const emit = defineEmits<{ submit: [] }>()
 
 const { toast } = useToast()
 const showKey = ref(false)
@@ -44,16 +46,18 @@ async function testConnection() {
 </script>
 
 <template>
+  <!-- form 包裹：Enter 提交=保存；组内按钮一律 type=button，不触发提交 -->
+  <form @submit.prevent="emit('submit')">
   <div class="field">
     <label>你的姓名<span class="req">*</span></label>
-    <input v-model="form.employee_name" type="text" placeholder="例如：张三" />
+    <input v-model="form.employee_name" type="text" aria-label="你的姓名" data-focus-field="employee_name" placeholder="例如：张三" />
     <div class="hint">主管后台按这个姓名统计工作量，请与公司内部称呼一致</div>
   </div>
   <div class="field">
     <label>服务器地址<span class="req">*</span></label>
     <div class="row center">
-      <input v-model="form.server_url" type="text" placeholder="http://192.168.1.10:8080" />
-      <button class="btn ghost sm" style="flex: 0 0 auto; width: auto; white-space: nowrap" :disabled="testing" @click="testConnection">
+      <input v-model="form.server_url" type="text" aria-label="服务器地址" data-focus-field="server_url" placeholder="http://192.168.1.10:8080" />
+      <button type="button" class="btn ghost sm" style="flex: 0 0 auto; width: auto; white-space: nowrap" :disabled="testing" @click="testConnection">
         {{ testing ? '测试中…' : '测试连接' }}
       </button>
     </div>
@@ -64,8 +68,8 @@ async function testConnection() {
   <div class="field">
     <label>API Key<span class="req">*</span></label>
     <div class="secret-wrap">
-      <input v-model="form.api_key" :type="showKey ? 'text' : 'password'" placeholder="向主管索取" />
-      <button class="sec-btn" :title="showKey ? '隐藏密钥' : '显示密钥'" :aria-label="showKey ? '隐藏密钥' : '显示密钥'" @click="showKey = !showKey">
+      <input v-model="form.api_key" :type="showKey ? 'text' : 'password'" aria-label="API Key" autocomplete="new-password" placeholder="向主管索取" />
+      <button type="button" class="sec-btn" :title="showKey ? '隐藏密钥' : '显示密钥'" :aria-label="showKey ? '隐藏密钥' : '显示密钥'" @click="showKey = !showKey">
         <svg v-if="!showKey" viewBox="0 0 16 16" width="14" height="14">
           <path d="M1.5 8S3.8 3.8 8 3.8 14.5 8 14.5 8 12.2 12.2 8 12.2 1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
           <circle cx="8" cy="8" r="1.8" fill="none" stroke="currentColor" stroke-width="1.3" />
@@ -81,4 +85,5 @@ async function testConnection() {
       请勿外传；人员离职或 Key 疑似泄露时，请让主管立即更换并重新分发。
     </div>
   </div>
+  </form>
 </template>

@@ -12,7 +12,7 @@ templates / dict_items 两张表——后台只负责查看数据，不代管这
 from __future__ import annotations
 
 import json
-from datetime import date, datetime
+from datetime import date
 
 from sqlalchemy import (
     Boolean,

@@ -50,13 +50,13 @@ const isFiltered = computed(() => !props.loading && !props.error && !props.empty
     </div>
   </div>
 
-  <div v-else-if="hasError" class="result fail">
+  <div v-else-if="hasError" class="result fail" role="status">
     <div class="head"><span class="ico">!</span>{{ error }}</div>
     <div>可能是服务器离线。记录不会丢，恢复后点底部「立即补传」。</div>
     <button class="btn ghost sm mt-3" @click="emit('reload')">重新加载</button>
   </div>
 
-  <div v-else-if="isEmpty" class="empty">
+  <div v-else-if="isEmpty" class="empty" role="status">
     <span class="e-ico">
       <svg viewBox="0 0 16 16" width="19" height="19">
         <rect x="2.2" y="2.2" width="11.6" height="11.6" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.3" />
@@ -70,7 +70,7 @@ const isFiltered = computed(() => !props.loading && !props.error && !props.empty
     </span>
   </div>
 
-  <div v-else-if="isFiltered" class="empty">
+  <div v-else-if="isFiltered" class="empty" role="status">
     <span class="e-ico">
       <svg viewBox="0 0 16 16" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round">
         <circle cx="7" cy="7" r="4.2" />

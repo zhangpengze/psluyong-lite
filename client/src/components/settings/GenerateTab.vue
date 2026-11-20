@@ -24,7 +24,7 @@ const filenameSample = computed(
   <div class="field">
     <label>JPG 质量（1-12）</label>
     <div class="slider-row">
-      <input v-model.number="form.jpg_quality" type="range" min="1" max="12" step="1" />
+      <input v-model.number="form.jpg_quality" type="range" min="1" max="12" step="1" aria-label="JPG 质量（1-12）" />
       <span class="range-val">{{ form.jpg_quality }}</span>
     </div>
     <div class="hint">数字越大越清晰、文件也越大；10 以上肉眼差别不大</div>
@@ -47,7 +47,7 @@ const filenameSample = computed(
   <div class="field">
     <label>生成后清空表单</label>
     <label class="switch">
-      <input v-model="form.auto_clear" type="checkbox" />
+      <input v-model="form.auto_clear" type="checkbox" aria-label="生成后清空表单" />
       <span class="sw" />
       <span>{{ form.auto_clear ? '开' : '关' }}</span>
     </label>
@@ -55,7 +55,7 @@ const filenameSample = computed(
   </div>
   <div class="field">
     <label>合作伙伴名单（一行一个）</label>
-    <textarea v-model="partnersText" rows="4" placeholder="华东出版社&#10;南方文化" />
+    <textarea v-model="partnersText" rows="4" placeholder="华东出版社&#10;南方文化" aria-label="合作伙伴名单（一行一个）" />
     <div class="hint">录用页的合作伙伴从这里选，按需要自己增删，保存后生效</div>
   </div>
 </template>

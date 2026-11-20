@@ -8,7 +8,7 @@
 
 import { ref } from 'vue'
 
-export interface ConfirmOptions {
+interface ConfirmOptions {
   title?: string
   message: string
   confirmText?: string

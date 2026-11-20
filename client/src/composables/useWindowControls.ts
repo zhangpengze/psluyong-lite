@@ -24,7 +24,7 @@ import {
 } from '../api/windowCtl'
 import type { Route } from './useHashRoute'
 
-export interface WindowControlsOptions {
+interface WindowControlsOptions {
   /** 位置记忆 / 子窗坐标都要读配置 */
   cfg: Ref<ClientConfig | null>
   /** 记录窗 / 设置窗 / 主窗各自记住不同的坐标字段 */

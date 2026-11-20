@@ -82,6 +82,10 @@
     var box = document.getElementById('lightbox');
     if (!box || !src) return;
     var img = document.getElementById('lightbox-img');
+    // 大图经内网加载有等待：loading 类让 CSS 画转圈，加载完（或失败）摘掉
+    box.classList.add('loading');
+    img.onload = function () { box.classList.remove('loading'); };
+    img.onerror = function () { box.classList.remove('loading'); };
     img.src = src;
     img.alt = alt || '成品图';
     openOverlay(box);
@@ -91,6 +95,7 @@
     var box = document.getElementById('lightbox');
     if (!box) return;
     closeOverlay(box);
+    box.classList.remove('loading');
     var img = document.getElementById('lightbox-img');
     if (img) img.removeAttribute('src');
   };
@@ -102,6 +107,10 @@
     opts = opts || {};
     var modal = document.getElementById('confirm-modal');
     if (!modal) return Promise.resolve(window.confirm(opts.message || '确认执行？'));
+
+    // 上一个确认还没结算（弹窗开着又触发了一次，如连点两行的删除）：
+    // 先按"取消"结算掉，否则它的 Promise 永久挂起、调用方永远等不到结果
+    if (confirmResolve) settleConfirm(false);
 
     modal.querySelector('[data-modal-title]').textContent = opts.title || '请确认';
     modal.querySelector('[data-modal-message]').textContent = opts.message || '';
@@ -279,9 +288,35 @@
   // 捕获阶段接住所有滚动容器（表格自己滚的时候也算）
   document.addEventListener('scroll', scheduleTableHints, true);
   window.addEventListener('resize', scheduleTableHints);
+
+  // 只在变动真的触及表格容器时才排程重算：toast / 灯箱 / 主题切换等无关 DOM
+  // 变动不再触发测量，省掉无意义的 rAF。表格本身可能被轮询整体替换（数据概览），
+  // 所以观察稳定的 body 子树、按是否触及 .table-wrap 过滤，而不是直接绑表格节点。
+  function nodeInTable(el) {
+    return !!(el && el.nodeType === 1 && el.closest && el.closest('.table-wrap'));
+  }
+  function listHasTable(list) {
+    if (!list) return false;
+    for (var j = 0; j < list.length; j++) {
+      var n = list[j];
+      if (n.nodeType !== 1) continue;
+      if (n.classList && n.classList.contains('table-wrap')) return true;
+      if (n.querySelector && n.querySelector('.table-wrap')) return true;
+    }
+    return false;
+  }
+  function mutationTouchesTable(mutations) {
+    for (var i = 0; i < mutations.length; i++) {
+      var m = mutations[i];
+      if (nodeInTable(m.target) || listHasTable(m.addedNodes) || listHasTable(m.removedNodes)) return true;
+    }
+    return false;
+  }
   // 表格内容会被轮询/详情展开替换，DOM 变了也要重算
   if (window.MutationObserver) {
-    new MutationObserver(scheduleTableHints).observe(document.documentElement, {
+    new MutationObserver(function (mutations) {
+      if (mutationTouchesTable(mutations)) scheduleTableHints();
+    }).observe(document.body || document.documentElement, {
       childList: true,
       subtree: true
     });

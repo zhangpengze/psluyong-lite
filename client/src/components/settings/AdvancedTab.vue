@@ -105,7 +105,7 @@ async function saveDiagBundle() {
 <template>
   <div class="field">
     <label>Photoshop 路径</label>
-    <input v-model="form.ps_path" type="text" placeholder="留空＝自动识别（推荐）" :class="{ 'input-error': !psPathOk }" />
+    <input v-model="form.ps_path" type="text" aria-label="Photoshop 路径" data-focus-field="ps_path" placeholder="留空＝自动识别（推荐）" :class="{ 'input-error': !psPathOk }" />
     <div v-if="!psPathOk" class="hint error">不是完整路径，应以盘符（如 C:\）开头</div>
     <div v-else-if="psShown" class="ps-detect" :class="{ bad: !psShown.found }">
       <div class="pd-line">
@@ -143,24 +143,24 @@ async function saveDiagBundle() {
   </div>
   <div class="field">
     <label>输出目录</label>
-    <input v-model="form.output_dir" type="text" placeholder="D:\期刊录用" :class="{ 'input-error': !outputDirOk }" />
+    <input v-model="form.output_dir" type="text" aria-label="输出目录" data-focus-field="output_dir" placeholder="D:\期刊录用" :class="{ 'input-error': !outputDirOk }" />
     <div v-if="!outputDirOk" class="hint error">不是完整路径，应以盘符（如 D:\）开头；相对路径会导致导出失败</div>
     <div v-else class="hint">生成的成品图片保存在这里，修改后对下次生成生效</div>
   </div>
   <div class="field">
     <label>模板目录</label>
-    <input v-model="form.template_dir" type="text" placeholder="留空则用默认目录" :class="{ 'input-error': !templateDirOk }" />
+    <input v-model="form.template_dir" type="text" aria-label="模板目录" data-focus-field="template_dir" placeholder="留空则用默认目录" :class="{ 'input-error': !templateDirOk }" />
     <div v-if="!templateDirOk" class="hint error">不是完整路径，应以盘符（如 D:\）开头</div>
     <div v-else class="hint">一般不用改；要放共享盘统一更新时再改</div>
   </div>
   <div class="row">
     <div class="field">
       <label>作者占位文字</label>
-      <input v-model="form.author_placeholder" type="text" placeholder="{{ '{{作者}}' }}" />
+      <input v-model="form.author_placeholder" type="text" aria-label="作者占位文字" placeholder="{{ '{{作者}}' }}" />
     </div>
     <div class="field">
       <label>标题占位文字</label>
-      <input v-model="form.title_placeholder" type="text" placeholder="{{ '{{标题}}' }}" />
+      <input v-model="form.title_placeholder" type="text" aria-label="标题占位文字" placeholder="{{ '{{标题}}' }}" />
     </div>
   </div>
   <div class="hint">PS 模板里代表作者/标题的那两段文字，生成时会自动替换</div>

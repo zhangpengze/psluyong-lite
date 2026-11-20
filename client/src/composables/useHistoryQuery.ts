@@ -14,7 +14,7 @@ import {
 } from '../api/sidecar'
 import { groupByDate, localDateKey } from '../utils/history'
 
-export interface HistoryQueryOptions {
+interface HistoryQueryOptions {
   /** 外部版本号（主窗生成成功 +1）：变了就重拉一次 */
   version: () => number
   /** 列表变化后回传 { total, today } 给外壳（托盘气泡用） */
@@ -26,7 +26,24 @@ export function useHistoryQuery(opts: HistoryQueryOptions) {
   const loading = ref(true)
   const refreshing = ref(false)
   const error = ref('')
-  const keyword = ref('')
+
+  /** 关键词与下拉筛选也持久化：关掉记录窗重开不丢（模板/伙伴失效会自动清空，见下方 watch） */
+  const FILTERS_KEY = 'psluyong-lite.history-filters'
+  function loadFilters(): { keyword: string; tpl: string; partner: string; status: string } {
+    try {
+      const raw = JSON.parse(localStorage.getItem(FILTERS_KEY) || '{}') as Record<string, unknown>
+      return {
+        keyword: typeof raw.keyword === 'string' ? raw.keyword : '',
+        tpl: typeof raw.tpl === 'string' ? raw.tpl : '',
+        partner: typeof raw.partner === 'string' ? raw.partner : '',
+        status: typeof raw.status === 'string' ? raw.status : '',
+      }
+    } catch {
+      return { keyword: '', tpl: '', partner: '', status: '' }
+    }
+  }
+  const initFilters = loadFilters()
+  const keyword = ref(initFilters.keyword)
 
   /** 快捷区间档位（不含 custom：只要员工动了日期框，就自动变成自定义区间） */
   type QuickRange = Exclude<HistoryRange, 'custom'>
@@ -66,9 +83,9 @@ export function useHistoryQuery(opts: HistoryQueryOptions) {
   const spanEnd = ref('')
 
   // 筛选：模板 / 合作伙伴 / 状态（在已拉回的条目里过滤，选项从数据里长出来）
-  const fTemplate = ref('')
-  const fPartner = ref('')
-  const fStatus = ref('')
+  const fTemplate = ref(initFilters.tpl)
+  const fPartner = ref(initFilters.partner)
+  const fStatus = ref(initFilters.status)
   const templateOptions = computed(() => [...new Set(items.value.map((it) => it.template_name).filter(Boolean))])
   const partnerOptions = computed(() => [...new Set(items.value.map((it) => it.partner_name).filter(Boolean))])
 
@@ -186,6 +203,30 @@ export function useHistoryQuery(opts: HistoryQueryOptions) {
     }
   })
   watch([items, todayCount], () => opts.onStats({ total: items.value.length, today: todayCount.value }))
+
+  // 筛选条件持久化到 localStorage：关窗重开不丢
+  watch([keyword, fTemplate, fPartner, fStatus], () => {
+    try {
+      localStorage.setItem(
+        FILTERS_KEY,
+        JSON.stringify({
+          keyword: keyword.value,
+          tpl: fTemplate.value,
+          partner: fPartner.value,
+          status: fStatus.value,
+        }),
+      )
+    } catch {
+      /* 存储不可用仅本次会话记住 */
+    }
+  })
+  // 模板/伙伴选项是从数据里长出来的：持久化的值若已不在列表里（被删/改名），自动清空以免把列表筛空
+  watch(templateOptions, (opts) => {
+    if (fTemplate.value && !opts.includes(fTemplate.value)) fTemplate.value = ''
+  })
+  watch(partnerOptions, (opts) => {
+    if (fPartner.value && !opts.includes(fPartner.value)) fPartner.value = ''
+  })
 
   /** 点快捷档位 = 放弃自定义日期（否则 chip 显示"近 7 天"但实际查的是别的区间） */
   function pickQuick(key: QuickRange) {

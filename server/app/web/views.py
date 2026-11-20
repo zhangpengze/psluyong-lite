@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from flask import (
     Blueprint,
@@ -28,6 +28,7 @@ from ..auth import (
     validate_csrf_token,
 )
 from ..config import Config
+from ..models import AdminUser
 from ..overview import RangeError, get_overview, parse_limit, parse_range
 from ..panels import overview_html
 from ..ratelimit import hit as rate_hit
@@ -45,8 +46,22 @@ LOGIN_WINDOW_S = 300
 
 @bp.app_context_processor
 def inject_current_user():
-    """所有模板都能拿到当前账号，用于控制"删除"这类仅管理员可见的按钮"""
-    return {"me": current_user()}
+    """所有模板都能拿到当前账号，用于控制"删除"这类仅管理员可见的按钮。
+
+    prev_login：侧栏「上次登录」的真值。authenticate 在登录瞬间就把
+    last_login_at 刷成本次时间，直接显示它的话"上次登录"永远等于"刚刚"，
+    看出账号被谁用过就成了空话。登录成功时把刷新前的旧值存进 session，
+    侧栏优先显示它；账号第一次登录（没有上一次）时回退到本次时间。
+    """
+    me = current_user()
+    prev = None
+    raw = session.get("prev_login_at", "")
+    if me and raw:
+        try:
+            prev = datetime.fromisoformat(raw)
+        except ValueError:
+            prev = None
+    return {"me": me, "prev_login": prev or (me.last_login_at if me else None)}
 
 
 @bp.app_context_processor
@@ -96,6 +111,13 @@ def login():
             resp.headers["Retry-After"] = str(retry_after)
             return resp
 
+        # 先取出刷新前的 last_login_at（= 真正的"上次登录"），authenticate
+        # 成功后就会把它覆盖成本次时间，之后再也读不到旧值
+        prev_login_at = None
+        candidate = AdminUser.query.filter_by(username=username, is_active=True).first()
+        if candidate is not None:
+            prev_login_at = candidate.last_login_at
+
         user = auth_admin.authenticate(username, password)
         if user is None:
             logger.warning("登录失败 username=%s ip=%s", username, request.remote_addr)
@@ -105,6 +127,7 @@ def login():
 
         session.clear()
         session["uid"] = user.id
+        session["prev_login_at"] = prev_login_at.isoformat() if prev_login_at else ""
         session.permanent = True
         rate_reset(limit_key)
         logger.info("登录成功 username=%s ip=%s", username, request.remote_addr)

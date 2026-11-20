@@ -131,7 +131,8 @@ onUnmounted(() => window.removeEventListener('keydown', onLightboxKeydown))
         <input
           v-model="keyword"
           type="text"
-          placeholder="搜索作者 / 标题 / 模板"
+          aria-label="搜索记录"
+          placeholder="搜索作者 / 标题 / 模板 / 合作伙伴"
           title="作者、标题、模板、合作伙伴都能搜"
           spellcheck="false"
         />
@@ -160,22 +161,21 @@ onUnmounted(() => window.removeEventListener('keydown', onLightboxKeydown))
     <!-- 筛选行：模板 / 合作伙伴 / 状态 -->
     <div class="rec-filters">
       <span class="rf-label">筛选</span>
-      <select v-model="fTemplate" class="fchip">
+      <select v-model="fTemplate" class="fchip" aria-label="筛选模板">
         <option value="">全部模板</option>
         <option v-for="t in templateOptions" :key="t" :value="t">{{ t }}</option>
       </select>
-      <select v-model="fPartner" class="fchip">
+      <select v-model="fPartner" class="fchip" aria-label="筛选合作伙伴">
         <option value="">全部合作伙伴</option>
         <option v-for="p in partnerOptions" :key="p" :value="p">{{ p }}</option>
       </select>
-      <select v-model="fStatus" class="fchip">
+      <select v-model="fStatus" class="fchip" aria-label="筛选状态">
         <option value="">全部状态</option>
         <option value="success">成功</option>
         <option value="failed">失败</option>
       </select>
-      <span class="spacer" />
-      <!-- 计数挂在筛选行右侧而不是区间行：区间行要塞 4 个档位 + 两个日期框 + 搜索，
-          再放一段「共 N 条 · 今日 M」就会把搜索框挤到第二行（真实踩过）。 -->
+      <!-- 计数靠 margin-left:auto 右贴：窗口拉窄筛选行折行后，
+           它会落在自己那行的右侧，不再掉到行首孤零零挂着 -->
       <span class="rf-count">{{ summary }}</span>
     </div>
 

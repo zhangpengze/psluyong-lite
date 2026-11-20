@@ -155,7 +155,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
     <div class="form-body">
       <!-- 模板 + 合作伙伴：选填字段同行各半宽，标签入框；占位符说明挂 tooltip -->
       <div class="row">
-        <select v-model="templateId" class="ctl" :title="tplHint" :disabled="busy || templates.length === 0">
+        <select v-model="templateId" class="ctl" aria-label="选择模板" :title="tplHint" :disabled="busy || templates.length === 0">
           <option value="" disabled>
             {{ templates.length ? '请选择模板 *' : '暂无模板，请到设置上传 PSD' }}
           </option>
@@ -163,7 +163,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
             {{ t.name }}
           </option>
         </select>
-        <input v-model="partner" class="ctl" type="text" list="partner-list" placeholder="合作伙伴（选填）" :disabled="busy" />
+        <input v-model="partner" class="ctl" type="text" list="partner-list" aria-label="合作伙伴（选填）" placeholder="合作伙伴（选填）" :disabled="busy" />
         <datalist id="partner-list">
           <option v-for="p in partners" :key="p" :value="p" />
         </datalist>
@@ -176,6 +176,8 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
           v-model="author"
           class="ctl"
           type="text"
+          aria-label="作者"
+          autocomplete="off"
           :maxlength="AUTHOR_MAX"
           placeholder="作者 *"
           :disabled="busy"
@@ -191,6 +193,8 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
           v-model="title"
           class="ctl"
           type="text"
+          aria-label="标题"
+          autocomplete="off"
           :maxlength="TITLE_MAX"
           placeholder="标题 *"
           :disabled="busy"
@@ -227,7 +231,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
           :title="!busy && needSetup ? setupHint : ''"
           @click="onPrimary"
         >
-          <span v-if="busy" class="btn-fill" :style="{ width: progressPct + '%' }" />
+          <span v-if="busy" class="btn-fill" :style="{ transform: 'scaleX(' + (progressPct / 100) + ')' }" />
           <span v-if="!busy && needSetup" class="btn-label">
             <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="8" cy="8" r="2.1" />

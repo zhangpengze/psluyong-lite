@@ -16,7 +16,7 @@ import { onUnmounted, watch } from 'vue'
 const PREFIX = 'psluyong-lite.draft.'
 const DEBOUNCE_MS = 500
 
-export interface DraftStore<T extends object> {
+interface DraftStore<T extends object> {
   load(): T | null
   clear(): void
 }

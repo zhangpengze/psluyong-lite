@@ -111,8 +111,6 @@ def _server_health(client) -> dict:
         return {"skipped": "未配置服务器地址或 API Key"}
     url = f"{client.base_url.rstrip('/')}/health/ready"
     try:
-        import requests
-
         resp = net.get(url, timeout=5)
         try:
             payload = resp.json()

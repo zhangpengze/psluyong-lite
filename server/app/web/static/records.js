@@ -14,6 +14,11 @@
   var SCROLL_KEY = 'records-scroll';
 
   /* ---------- 小工具 ---------- */
+  // 会话过期去登录时带上 next：登录后回到当前筛选/页码，而不是被丢回仪表盘
+  function goLogin() {
+    location.href = '/login?next=' + encodeURIComponent(location.pathname + location.search);
+  }
+
   function fmtTime(iso) {
     if (!iso) return '-';
     var d = new Date(iso);
@@ -153,7 +158,7 @@
     try {
       var res = await fetchJSON('/api/v1/records/' + tr.dataset.id, {}, 12000);
       if (res.status === 401) {
-        location.href = '/login';
+        goLogin();
         return;
       }
       if (!res.data.ok) throw new Error(res.data.error || '加载失败');
@@ -185,7 +190,7 @@
           headers: { 'X-CSRF-Token': csrf }
         }, 15000);
         if (res.status === 401) {
-          location.href = '/login';
+          goLogin();
           return;
         }
         if (res.data.ok) {
@@ -217,7 +222,7 @@
           headers: { 'X-CSRF-Token': csrf }
         }, 15000);
         if (res.status === 401) {
-          location.href = '/login';
+          goLogin();
           return;
         }
         if (res.data.ok) {

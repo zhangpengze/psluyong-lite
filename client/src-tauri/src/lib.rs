@@ -52,6 +52,11 @@ struct SidecarStopping(AtomicBool);
 #[derive(Default)]
 struct BusyFlag(Mutex<bool>);
 
+/// 设置窗是否有未保存改动（前端编辑时同步过来）。
+/// 有改动直接关窗会丢，所以 CloseRequested 时拦下来问一句。
+#[derive(Default)]
+struct SettingsDirty(Mutex<bool>);
+
 /// 主窗置顶偏好。辅助窗打开时主窗临时让出置顶，辅助窗关闭时按这个恢复。
 #[derive(Default)]
 struct TopPref(Mutex<bool>);
@@ -210,6 +215,14 @@ fn set_main_always_on_top(app: AppHandle, on: bool) -> Result<(), String> {
 fn set_generating(state: tauri::State<'_, BusyFlag>, busy: bool) {
     if let Ok(mut guard) = state.0.lock() {
         *guard = busy;
+    }
+}
+
+/// 前端把「设置窗是否有未保存改动」同步过来，供关窗拦截判断
+#[tauri::command]
+fn set_settings_dirty(state: tauri::State<'_, SettingsDirty>, dirty: bool) {
+    if let Ok(mut guard) = state.0.lock() {
+        *guard = dirty;
     }
 }
 
@@ -980,6 +993,7 @@ pub fn run() {
             app.manage(SidecarStopping(AtomicBool::new(false)));
             app.manage(Mutex::new(DockState::default()));
             app.manage(BusyFlag::default());
+            app.manage(SettingsDirty::default());
             app.manage(TopPref::default());
             app.manage(CloseToTray(Mutex::new(true)));
             app.manage(TrayHandle::default());
@@ -1022,6 +1036,20 @@ pub fn run() {
                     }
                     // 否则放行：真关（辅助窗还开着时进程不退出，最后一个窗关掉才退）
                 } else {
+                    // 设置窗有未保存改动：拦下来交给前端确认，避免误点丢失编辑
+                    if label == "settings" {
+                        let dirty = window
+                            .state::<SettingsDirty>()
+                            .0
+                            .lock()
+                            .map(|guard| *guard)
+                            .unwrap_or(false);
+                        if dirty {
+                            api.prevent_close();
+                            let _ = window.emit("close-requested-while-settings-dirty", ());
+                            return;
+                        }
+                    }
                     // 辅助窗关闭：主窗恢复置顶偏好（打开辅助窗时临时让出过）
                     if let Some(main) = window.app_handle().get_webview_window("main") {
                         let pref = window
@@ -1038,6 +1066,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             set_main_always_on_top,
             set_generating,
+            set_settings_dirty,
             force_close,
             get_window_rect,
             restore_window_rect,

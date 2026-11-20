@@ -44,32 +44,37 @@ async function copyName(it: HistoryItem) {
 </script>
 
 <template>
-  <div class="card rec-card">
-    <div class="rec-head">
-      <span>时间</span>
-      <span class="rec-c-title">标题</span>
-      <span class="rec-author">作者</span>
-      <span class="rec-tpl">模板</span>
-      <span class="rec-pt">合作伙伴</span>
-      <span>状态</span>
-      <span>耗时</span>
-      <span>操作</span>
+  <div class="card rec-card" role="table" aria-label="录用记录">
+    <div class="rec-head" role="row">
+      <span role="columnheader">时间</span>
+      <span class="rec-c-title" role="columnheader">标题</span>
+      <span class="rec-author" role="columnheader">作者</span>
+      <span class="rec-tpl" role="columnheader">模板</span>
+      <span class="rec-pt" role="columnheader">合作伙伴</span>
+      <span role="columnheader">状态</span>
+      <span role="columnheader">耗时</span>
+      <span role="columnheader">操作</span>
     </div>
     <template v-for="g in groups" :key="g.key">
-      <!-- 分组标题兼"只看这天"按钮：比让员工在两个日期框里手打快得多 -->
-      <button
-        class="date-group"
-        :class="{ picked: isPickedDay(g.key) }"
-        :title="isPickedDay(g.key) ? '取消只看这天' : `只看 ${g.key} 这天`"
-        @click="emit('toggle-day', g.key)"
-      >
-        <span>{{ g.label }}</span>
-        <span class="dg-count">{{ g.list.length }} 条</span>
-      </button>
+      <!-- 分组标题兼"只看这天"按钮：比让员工在两个日期框里手打快得多。
+           语义上是跨整行的分组行（row > cell[aria-colspan=8]），视觉仍是一条全宽按钮。 -->
+      <div role="row">
+        <div role="cell" aria-colspan="8">
+          <button
+            class="date-group"
+            :class="{ picked: isPickedDay(g.key) }"
+            :title="isPickedDay(g.key) ? '取消只看这天' : `只看 ${g.key} 这天`"
+            @click="emit('toggle-day', g.key)"
+          >
+            <span>{{ g.label }}</span>
+            <span class="dg-count">{{ g.list.length }} 条</span>
+          </button>
+        </div>
+      </div>
       <div v-for="it in g.list" :key="it.id" class="rec-row" :class="{ failed: it.status !== 'success' }">
-        <div class="rec-main">
-          <span class="rec-time">{{ fmtShort(it.created_at) }}</span>
-          <span class="rec-c-title">
+        <div class="rec-main" role="row">
+          <span class="rec-time" role="cell">{{ fmtShort(it.created_at) }}</span>
+          <span class="rec-c-title" role="cell">
             <span
               class="rec-thumb"
               role="button"
@@ -86,14 +91,14 @@ async function copyName(it: HistoryItem) {
               <span v-if="it.status !== 'success' && it.error_message" class="rec-err" :title="it.error_message">{{ it.error_message }}</span>
             </span>
           </span>
-          <span class="rec-author" :title="it.author">{{ it.author || '—' }}</span>
-          <span class="rec-tpl" :title="it.template_name">{{ it.template_name }}</span>
-          <span class="rec-pt" :title="it.partner_name">{{ it.partner_name || '—' }}</span>
-          <span class="rec-status" :class="it.status === 'success' ? 'ok' : 'bad'">
+          <span class="rec-author" role="cell" :title="it.author">{{ it.author || '—' }}</span>
+          <span class="rec-tpl" role="cell" :title="it.template_name">{{ it.template_name }}</span>
+          <span class="rec-pt" role="cell" :title="it.partner_name">{{ it.partner_name || '—' }}</span>
+          <span class="rec-status" role="cell" :class="it.status === 'success' ? 'ok' : 'bad'">
             {{ it.status === 'success' ? '成功' : '失败' }}
           </span>
-          <span class="rec-ms">{{ ms(it.processing_ms) }}</span>
-          <span class="rec-act">
+          <span class="rec-ms" role="cell">{{ ms(it.processing_ms) }}</span>
+          <span class="rec-act" role="cell">
             <a class="link" @click="copyName(it)">复制名</a>
           </span>
         </div>

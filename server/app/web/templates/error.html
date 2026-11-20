@@ -16,9 +16,9 @@ try {
 </head>
 <body>
 <div class="login-wrap">
-  <div class="login-card" style="text-align:center">
-    <div style="font-size:44px;font-weight:800;color:var(--primary);line-height:1">{{ code }}</div>
-    <p style="color:var(--muted);margin:10px 0 20px">{{ message }}</p>
+  <div class="login-card err-card">
+    <div class="err-code">{{ code }}</div>
+    <p class="err-msg">{{ message }}</p>
     <a class="btn" href="{{ url_for('web.dashboard') }}">返回仪表盘</a>
   </div>
 </div>

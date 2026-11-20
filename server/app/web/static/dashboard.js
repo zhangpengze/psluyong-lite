@@ -105,8 +105,9 @@
     var requested = inflightUrl;
     var p = fetchJSON(requested, {}, 15000).then(function (res) {
       if (res.status === 401) {
-        // 会话过期：与其每 30 秒报一次"加载失败"，不如此刻直接去登录页
-        location.href = '/login';
+        // 会话过期：与其每 30 秒报一次"加载失败"，不如此刻直接去登录页；
+        // 带上 next，登录后回到当前区间，不用重新点一遍
+        location.href = '/login?next=' + encodeURIComponent(location.pathname + location.search);
         return;
       }
       if (!res.data || !res.data.ok) {
@@ -256,6 +257,7 @@
       customStart.value = root.dataset.start;
       customEnd.value = root.dataset.end;
     }
+    showError('');  // 清掉上一个区间残留的错误提示，别让它挂在新区间头上
     load(false);
   });
 
@@ -263,6 +265,16 @@
   if (customStart && customEnd) {
     customStart.max = localToday();
     customEnd.max = localToday();
+    // 两个日期框互相约束：选了结束日期，开始日期就点不到更晚的日子，
+    // 不必等点「应用」才被错误提示打回来
+    customStart.addEventListener('change', function () {
+      customEnd.min = customStart.value || '';
+    });
+    customEnd.addEventListener('change', function () {
+      customStart.max = customEnd.value || localToday();
+    });
+    if (customStart.value) customEnd.min = customStart.value;
+    if (customEnd.value) customStart.max = customEnd.value;
   }
   restartTimer();
 })();

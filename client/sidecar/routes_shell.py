@@ -159,8 +159,6 @@ def register_shell_routes(app: Flask, _client) -> None:
         界面按钮走这条：Tauri 窗口里的 <a download> 在部分 Windows 版本上
         没反应，员工点了以为好了、其实什么也没拿到——比不给按钮更糟。
         """
-        from . import diagnostics
-
         try:
             save_dir = _diagnostics_dir()
             bundle = _build_diagnostics()

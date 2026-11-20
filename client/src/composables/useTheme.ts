@@ -15,6 +15,9 @@ export function useTheme() {
   function applyTheme(t: 'dark' | 'light') {
     theme.value = t
     document.documentElement.dataset.theme = t
+    // 顶栏色跟随主题：深色用头部实色 #101524，浅色用白色 #ffffff，让窗口标题栏与头部无缝衔接
+    const meta = document.querySelector('meta[name="theme-color"]')
+    if (meta) meta.setAttribute('content', t === 'light' ? '#ffffff' : '#101524')
   }
 
   /**

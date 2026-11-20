@@ -31,8 +31,8 @@
           }, 60000);
 
           if (res.status === 401) {
-            // 会话过期：与概览页一致，直接去登录，别只弹一个"推送失败"
-            location.href = '/login';
+            // 会话过期：与概览页一致，带上 next 去登录，登录完回到这份日报
+            location.href = '/login?next=' + encodeURIComponent(location.pathname + location.search);
             return;
           }
 

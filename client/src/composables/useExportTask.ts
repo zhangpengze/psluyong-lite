@@ -17,7 +17,7 @@ import { useToast } from './useToast'
 
 const CANCEL_AFTER_S = 90
 
-export interface ExportTaskOptions {
+interface ExportTaskOptions {
   /** 表单字段（由 RecordForm 持有）：任务读它们拼请求，成功后按配置清空 */
   templateId: Ref<string>
   author: Ref<string>

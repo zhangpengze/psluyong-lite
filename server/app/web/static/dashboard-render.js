@@ -28,15 +28,43 @@
   var exportLink = document.getElementById('export-overview');
   var headRange = document.getElementById('head-range');
   var updatedAt = document.getElementById('last-updated');
+  var latestRecord = document.getElementById('latest-record');
 
   var expanded = {};  // 展开中的伙伴名 -> true（轮询重渲染后要恢复）
 
   /* ---------- 渲染 ---------- */
+  // 轮询会整体替换各盒子的 innerHTML，落在里面的键盘焦点会被冲掉。
+  // 记下焦点（目前覆盖伙伴行展开按钮），替换后还给同一行，键盘用户不丢位置；
+  // 不在盒子里或找不到对应行时不做任何事（不比当前行为差）。
+  function noop() {}
+  function captureFocusInBoxes() {
+    var ae = document.activeElement;
+    if (!ae || ae === document.body) return noop;
+    var inBox = false;
+    for (var k in boxes) {
+      if (boxes[k] && boxes[k].contains(ae)) { inBox = true; break; }
+    }
+    if (!inBox) return noop;
+    var row = ae.closest ? ae.closest('tr.partner-row') : null;
+    if (row && row.dataset.name) {
+      var name = row.dataset.name;
+      return function () {
+        if (!boxes.table) return;
+        var sel = 'tr.partner-row[data-name="' + String(name).replace(/"/g, '\\"') + '"] [data-toggle-partner]';
+        var btn = boxes.table.querySelector(sel);
+        if (btn) btn.focus();
+      };
+    }
+    return noop;
+  }
+
   function apply(data) {
     D.current = data;
     root.dataset.range = data.range.preset;
     root.dataset.start = data.range.start;
     root.dataset.end = data.range.end;
+
+    var restoreFocus = captureFocusInBoxes();
 
     if (boxes.kpi) boxes.kpi.innerHTML = data.html.kpi;
     if (boxes.trend) boxes.trend.innerHTML = data.html.trend;
@@ -51,6 +79,7 @@
       updatedAt.classList.add('just');
       setTimeout(function () { updatedAt.classList.remove('just'); }, 1200);
     }
+    if (latestRecord) latestRecord.textContent = '最近记录 ' + data.latest_record;
     if (recordsLink) {
       recordsLink.href = '/records?start=' + data.range.start + '&end=' + data.range.end;
     }
@@ -59,6 +88,7 @@
     }
     D.syncChips();
     reapplyExpanded();
+    restoreFocus();
     D.showError('');
   }
 

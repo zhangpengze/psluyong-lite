@@ -6,6 +6,7 @@ dashboard.js 轮询 innerHTML 替换时不会成为 XSS 入口。
 
 from __future__ import annotations
 
+import math
 from html import escape
 
 from ._format import _num
@@ -33,6 +34,11 @@ def kpi_html(ov: dict) -> str:
         if k["failed"]
         else f'失败 {k["failed"]}'
     )
+    success_hint = (
+        f'<a href="/records?status=success&amp;start={r["start"]}&amp;end={r["end"]}">成功 {k["success"]}</a>'
+        if k["success"]
+        else f'成功 {k["success"]}'
+    )
     # 无调用时成功率没有分母，显示「—」而不是 0.0%——0.0% 会被读成"全部失败"
     rate_value = f'{k["success_rate"]:.1f}<span class="unit">%</span>' if k["calls"] else "—"
     # 上一周期没有数据时不说"环比上一周期"，否则读起来像一句重复的病句
@@ -44,14 +50,14 @@ def kpi_html(ov: dict) -> str:
     return "".join(
         [
             '<div class="kpi"><div class="label">合作伙伴</div>'
-            f'<div class="value">{k["partners_active"]}<span class="unit">/ {k["partners_total"]} 家</span></div>'
+            f'<div class="value"><a class="kpi-anchor" href="#partner-table-box">{k["partners_active"]}<span class="unit">/ {k["partners_total"]} 家</span></a></div>'
             f'<div class="hint">{new_hint}</div></div>',
             '<div class="kpi"><div class="label">模板调用</div>'
             f'<div class="value">{_num(k["calls"])}<span class="unit">次</span></div>'
             f'<div class="hint">{delta_hint}</div></div>',
             '<div class="kpi"><div class="label">成功率</div>'
             f'<div class="value">{rate_value}</div>'
-            f'<div class="hint">成功 {k["success"]} · {failed_hint}</div></div>',
+            f'<div class="hint">{success_hint} · {failed_hint}</div></div>',
             '<div class="kpi"><div class="label">活跃员工</div>'
             f'<div class="value">{k["employees_active"]}<span class="unit">人</span></div>'
             f'<div class="hint">区间使用模板 {k["templates_active"]} 个</div></div>',
@@ -64,11 +70,26 @@ def _short_date(iso: str) -> str:
     return iso[5:] if len(iso) >= 10 else iso
 
 
-def _trend_svg(series: list[dict], peak_count: int) -> str:
+def _nice_axis_max(v: int) -> int:
+    """向上取整到整数的漂亮刻度：10 以内取偶数，10 以上取 1/2/5×10^k，
+    保证中间刻度线也落在整数上（计数图不该出现 3.5 这种小数）。"""
+    if v <= 1:
+        return 2
+    if v <= 10:
+        return v + (v % 2)  # 3→4、5→6、7→8、9→10
+    exp = 10 ** int(math.log10(v))
+    for m in (1, 2, 5, 10):
+        candidate = m * exp
+        if v <= candidate:
+            return candidate
+    return v
+
+
+def _trend_svg(series: list[dict], peak_count: int, avg_per_day: float) -> str:
     n = len(series)
     x0, x1 = 36.0, 540.0
     y0, y1 = 14.0, 154.0
-    vmax = max(1, peak_count)
+    vmax = _nice_axis_max(peak_count)
     span = y1 - y0
     mid = (x0 + x1) / 2
 
@@ -115,7 +136,21 @@ def _trend_svg(series: list[dict], peak_count: int) -> str:
     parts.append(
         f'<path d="{line}" fill="none" stroke="var(--bar-to)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>'
     )
-    parts.append(f'<circle cx="{pts[-1][0]:.1f}" cy="{pts[-1][1]:.1f}" r="3" fill="var(--bar-to)"/>')
+
+    # 日均参考虚线：标题里写了"日均"，图上也要有这条线才对得上
+    if avg_per_day and 0 < avg_per_day < vmax:
+        ay = y1 - (avg_per_day / vmax) * span
+        parts.append(f'<line class="trend-avg" x1="{x0}" y1="{ay:.1f}" x2="{x1}" y2="{ay:.1f}"/>')
+        parts.append(
+            f'<text class="trend-avg-lbl" x="{x1 - 4}" y="{ay - 5:.0f}" text-anchor="end">日均 {avg_per_day:g}</text>'
+        )
+
+    # 最新一天加一圈描边：主管扫一眼就知道数据到哪一天为止
+    lx, ly = pts[-1]
+    parts.append(
+        f'<circle cx="{lx:.1f}" cy="{ly:.1f}" r="6" fill="none" stroke="var(--bar-to)" stroke-width="2" opacity="0.35"/>'
+    )
+    parts.append(f'<circle cx="{lx:.1f}" cy="{ly:.1f}" r="3" fill="var(--bar-to)"/>')
 
     # x 轴标签抽稀到 7 个以内、首尾必有，挤成一排就什么都看不清
     idxs = list(range(n)) if n <= 7 else sorted({round(i * (n - 1) / 6) for i in range(7)})
@@ -142,7 +177,7 @@ def trend_html(ov: dict) -> str:
     )
     if k["calls"] == 0:
         return head + '<div class="trend-empty">本区间暂无调用记录</div>'
-    return head + _trend_svg(ov["trend"], k["peak_count"])
+    return head + _trend_svg(ov["trend"], k["peak_count"], k["avg_per_day"])
 
 
 def top_html(ov: dict) -> str:

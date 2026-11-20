@@ -40,7 +40,7 @@ export function dateKey(iso: string): string {
 
 const WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六']
 
-export interface DateGroup<T> {
+interface DateGroup<T> {
   key: string
   label: string
   list: T[]

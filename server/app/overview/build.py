@@ -11,7 +11,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import distinct, func
@@ -58,6 +58,30 @@ def _activity_status(last_active: date | None, today: date) -> str:
     if gap <= WARNING_MAX_DAYS:
         return "warning"
     return "dormant"
+
+
+def _human_age(seconds: float) -> str:
+    """秒 → 「X 分钟前 / X 小时前 / X 天前」；不足 1 分钟说「刚刚」。"""
+    seconds = max(0, int(seconds))
+    if seconds < 60:
+        return "刚刚"
+    minutes = seconds // 60
+    if minutes < 60:
+        return f"{minutes} 分钟前"
+    hours = minutes // 60
+    if hours < 24:
+        return f"{hours} 小时前"
+    return f"{hours // 24} 天前"
+
+
+def _latest_record_text(latest_at: datetime | None, tz) -> str:
+    """最近一条记录的业务时间 + 距现在多久；没有记录显示「暂无记录」。"""
+    if not latest_at:
+        return "暂无记录"
+    aware = latest_at.replace(tzinfo=timezone.utc)
+    local = aware.astimezone(tz) if tz else aware.astimezone()
+    age = _human_age((datetime.now(timezone.utc) - aware).total_seconds())
+    return f"{local:%m-%d %H:%M}（{age}）"
 
 
 def build_overview(start: date, end: date, label: str, preset: str) -> dict:
@@ -179,6 +203,11 @@ def build_overview(start: date, end: date, label: str, preset: str) -> dict:
     new_partners = sum(1 for seen in first_seen.values() if start <= seen <= end)
     tz = _display_tz()
     now = datetime.now(tz) if tz else datetime.now()
+    latest_at = (
+        db.session.query(func.max(Record.created_at))
+        .filter(Record.is_deleted.is_(False))
+        .scalar()
+    )
 
     return {
         "ok": True,
@@ -191,6 +220,7 @@ def build_overview(start: date, end: date, label: str, preset: str) -> dict:
         },
         "updated_at": now.strftime("%H:%M:%S"),
         "updated_iso": now.isoformat(),
+        "latest_record": _latest_record_text(latest_at, tz),
         "kpi": {
             "calls": total,
             "calls_prev": prev_total,

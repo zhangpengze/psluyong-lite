@@ -11,6 +11,7 @@ type TauriGlobal = {
   event: {
     listen: (ev: string, cb: (e: { payload?: unknown }) => void) => Promise<() => void>
   }
+  window?: { close: () => Promise<void> }
 }
 
 function tg(): TauriGlobal | null {
@@ -101,6 +102,21 @@ export function listenCloseWhileBusy(cb: () => void): void {
 /** 把「是否在生成」告诉 Rust 外壳，关窗与贴边缩回时由它决定行为 */
 export async function setGenerating(busy: boolean): Promise<void> {
   await tg()?.core.invoke('set_generating', { busy })
+}
+
+/** 设置窗有未保存改动时点了关闭：Rust 拦下了，这里弹确认 */
+export function listenCloseWhileSettingsDirty(cb: () => void): void {
+  tg()?.event.listen('close-requested-while-settings-dirty', () => cb())
+}
+
+/** 把「设置窗是否有未保存改动」告诉 Rust 外壳，关窗时由它决定是否拦截 */
+export async function setSettingsDirty(dirty: boolean): Promise<void> {
+  await tg()?.core.invoke('set_settings_dirty', { dirty })
+}
+
+/** 关闭当前窗口（设置窗确认丢弃改动后调用；非 Tauri 环境 no-op） */
+export async function closeCurrentWindow(): Promise<void> {
+  await tg()?.window?.close()
 }
 
 /** 解除拦截并真正退出（员工确认「生成中也要退出」后调用） */

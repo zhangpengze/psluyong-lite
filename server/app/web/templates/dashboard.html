@@ -10,7 +10,7 @@
   <div class="page-head">
     <div>
       <h1>数据概览</h1>
-      <div class="sub">{{ ov.range.label }} · 模板调用与合作伙伴活跃度 · <span class="updated" id="last-updated">最后更新于 {{ ov.updated_at }}</span></div>
+      <div class="sub"><span id="head-range">{{ ov.range.label }}</span> · 模板调用与合作伙伴活跃度 · <span class="updated" id="last-updated">最后更新于 {{ ov.updated_at }}</span></div>
     </div>
     <div class="actions">
       <a class="btn ghost" id="export-overview" href="/api/v1/stats/overview/export?range={{ ov.range.preset }}{% if ov.range.preset == 'custom' %}&start={{ ov.range.start }}&end={{ ov.range.end }}{% endif %}">导出概览 CSV</a>

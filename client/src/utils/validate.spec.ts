@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isHttpUrl, isWinAbsPath } from './validate'
+import { isHttpUrl, isServerUrlConfigured, isWinAbsPath } from './validate'
 
 describe('isHttpUrl', () => {
   it('http / https 开头即通过', () => {
@@ -10,6 +10,25 @@ describe('isHttpUrl', () => {
   it('缺协议或空串不通过（员工最常填错的形态）', () => {
     expect(isHttpUrl('192.168.1.10:8080')).toBe(false)
     expect(isHttpUrl('')).toBe(false)
+  })
+})
+
+describe('isServerUrlConfigured', () => {
+  it('真实局域网 / 公网地址算已配置', () => {
+    expect(isServerUrlConfigured('http://192.168.1.10:8080')).toBe(true)
+    expect(isServerUrlConfigured('https://erp.example.cn')).toBe(true)
+  })
+
+  it('默认值 127.0.0.1 及其他 loopback 视为未配置', () => {
+    expect(isServerUrlConfigured('http://127.0.0.1:8080')).toBe(false)
+    expect(isServerUrlConfigured('http://localhost:8080')).toBe(false)
+    expect(isServerUrlConfigured('http://[::1]:8080')).toBe(false)
+    expect(isServerUrlConfigured('')).toBe(false)
+  })
+
+  it('缺协议 / 脏值不算完成（避免首次配置提示"已就绪"）', () => {
+    expect(isServerUrlConfigured('192.168.1.10:8080')).toBe(false)
+    expect(isServerUrlConfigured('http://')).toBe(false)
   })
 })
 

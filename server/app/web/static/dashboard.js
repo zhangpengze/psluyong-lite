@@ -221,23 +221,24 @@
       D.jumpToPartner(top.dataset.partner);
       return;
     }
+    // 首列的展开按钮：aria-expanded 挂在它身上，点击只切换这一行
+    var toggle = e.target.closest('[data-toggle-partner]');
+    if (toggle) {
+      var owner = toggle.closest('tr.partner-row');
+      if (owner) D.toggleRow(owner);
+      return;
+    }
     var row = e.target.closest('tr.partner-row');
     if (row && !e.target.closest('a, button')) D.toggleRow(row);
   });
 
-  // 键盘也能展开：行上有 tabindex=0，回车 / 空格触发（与记录页一致）
+  // 键盘：TOP5 行本身是 role=button + tabindex=0；伙伴行改用首列按钮，原生 Enter/空格即可
   document.addEventListener('keydown', function (e) {
     if (e.key !== 'Enter' && e.key !== ' ') return;
     var top = e.target.closest && e.target.closest('.top-row');
-    if (top) {
-      e.preventDefault();
-      D.jumpToPartner(top.dataset.partner);
-      return;
-    }
-    var row = e.target.closest && e.target.closest('tr.partner-row');
-    if (!row || e.target.closest('a, button')) return;
+    if (!top) return;
     e.preventDefault();
-    D.toggleRow(row);
+    D.jumpToPartner(top.dataset.partner);
   });
 
   // 页面重新可见时，若距上次成功加载已超过一个轮询周期，立即补一次

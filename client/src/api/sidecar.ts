@@ -42,7 +42,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       ...init,
     })
   } catch {
-    throw new Error('本地服务未启动，请重启客户端')
+    // sidecar 崩溃后会由 Tauri 自动拉起（几秒内），不必让员工手动重启软件
+    throw new Error('本地服务正在重启，请稍后重试')
   }
 
   const text = await resp.text()
@@ -119,7 +120,7 @@ export const api = {
     try {
       resp = await fetch(`${BASE}/templates/upload`, { method: 'POST', body: form })
     } catch {
-      throw new Error('本地服务未启动，请重启客户端')
+      throw new Error('本地服务正在重启，请稍后重试')
     }
     const text = await resp.text()
     try {
@@ -174,19 +175,38 @@ export const api = {
    * 记录列表。range 是快捷档（today/7/30/all），custom 由 start/end 决定
    * （YYYY-MM-DD，两头可以只给一头，sidecar 会补齐并回显真正生效的 start/end）。
    */
-  history: (range: HistoryRange = '7', start = '', end = '') =>
+  history: (range: HistoryRange = '7', start = '', end = '', page = 1, size = 50) =>
     request<{
       ok: boolean
       items: HistoryItem[]
       total: number
+      page: number
+      pages: number
       range: string
       /** 回显：真正生效的起止日期，界面直接显示，避免"只填起始日"时歧义 */
       start: string
       end: string
       size: number
+      /** 服务端业务日期（YYYY-MM-DD）：前端的"今天"以它为准 */
+      today?: string
       error?: string
     }>(
-      `/history?range=${range}` +
+      `/history?range=${range}&page=${page}&size=${size}` +
+        (start ? `&start=${encodeURIComponent(start)}` : '') +
+        (end ? `&end=${encodeURIComponent(end)}` : ''),
+    ),
+
+  /** 导出员工自己的记录到本机 exports 目录（CSV） */
+  exportMyRecords: (range: HistoryRange = 'all', start = '', end = '') =>
+    request<{
+      ok: boolean
+      path?: string
+      dir?: string
+      error?: string
+      truncated?: boolean
+      total?: string
+    }>(
+      `/history/export?range=${range}` +
         (start ? `&start=${encodeURIComponent(start)}` : '') +
         (end ? `&end=${encodeURIComponent(end)}` : ''),
     ),

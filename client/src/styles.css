@@ -18,6 +18,7 @@
 
   /* 玻璃面：头部/底栏用实色，内容卡片用半透明玻璃 */
   --surface: rgba(255, 255, 255, 0.05);
+  --surface-2: rgba(255, 255, 255, 0.07);
   --surface-strong: rgba(255, 255, 255, 0.09);
   --surface-solid: #101524;
   --surface-hover: rgba(255, 255, 255, 0.08);
@@ -60,6 +61,7 @@
   --bg-deep: #e6ebf5;
 
   --surface: rgba(255, 255, 255, 0.62);
+  --surface-2: rgba(30, 42, 80, 0.06);
   --surface-strong: rgba(255, 255, 255, 0.8);
   --surface-solid: #ffffff;
   --surface-hover: rgba(255, 255, 255, 0.92);
@@ -195,26 +197,12 @@ a {
   flex: 0 0 auto;
   box-shadow: var(--shadow-btn);
 }
-.h-brand {
-  font-size: 11.5px;
-  font-weight: 700;
-  white-space: nowrap;
-  flex: 0 0 auto;
-  letter-spacing: 0.2px;
-}
 .h-actions {
   margin-left: auto;
   display: flex;
   align-items: center;
   gap: 5px;
   flex: 0 0 auto;
-}
-
-/* 只有把窗口拖到最小（300px）才收起产品名 */
-@media (max-width: 320px) {
-  .h-brand {
-    display: none;
-  }
 }
 
 /* ============ 圆形图标按钮（记录/设置/置顶/贴边） ============ */
@@ -485,12 +473,26 @@ textarea::placeholder {
   flex: 1;
   min-width: 0;
 }
+/* 行内垂直居中：账号页「地址输入 + 测试按钮」那行用，替掉 inline style */
+.row.center {
+  align-items: center;
+}
+/* 间距工具：替掉零散的 style="margin-top: Npx" */
+.mt-2 { margin-top: 8px; }
+.mt-3 { margin-top: 9px; }
 
 .hint {
   font-size: 11px;
   color: var(--muted);
   margin-top: 4px;
   line-height: 1.5;
+}
+/* 校验失败的提示与输入框描边：替代三处重复的 inline style="color:var(--err)" */
+.hint.error {
+  color: var(--err);
+}
+.input-error {
+  border-color: var(--err) !important;
 }
 .hint a,
 .link {
@@ -607,21 +609,6 @@ textarea::placeholder {
   border-color: var(--border-strong);
   filter: none;
 }
-.btn.mini {
-  width: auto;
-  padding: 3px 9px;
-  font-size: 11.5px;
-  font-weight: 600;
-  background: transparent;
-  color: var(--err);
-  border-color: color-mix(in srgb, var(--err) 40%, transparent);
-  border-radius: 7px;
-  box-shadow: none;
-}
-.btn.mini:hover:not(:disabled) {
-  background: var(--err-soft);
-  filter: none;
-}
 .btn.sm {
   width: auto;
   padding: 5px 11px;
@@ -711,11 +698,21 @@ kbd {
 
 /* ============ 生成中：一行关键警告 ============ */
 .busy-line {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   font-size: 11px;
   line-height: 1.5;
   color: var(--warn);
   text-align: center;
   padding: 0 2px;
+}
+.busy-line .bl-spin {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 auto;
+  animation: spin 0.9s linear infinite;
 }
 
 /* ============ 结果条（v3：单行，替代大结果卡）============ */
@@ -1104,6 +1101,11 @@ kbd {
   align-items: center;
   gap: 8px;
 }
+/* 启动中的虚线圆旋转：其他空态图标不转（对勾/搜索是静态结果） */
+.empty.booting .e-ico svg {
+  animation: spin 1.1s linear infinite;
+  transform-origin: 50% 50%;
+}
 .empty .e-ico {
   width: 42px;
   height: 42px;
@@ -1228,7 +1230,7 @@ kbd {
 .statusbar .blocked {
   padding: 1px 7px;
   border-radius: 7px;
-  background: var(--surface-2, rgba(127, 127, 127, 0.12));
+  background: var(--surface-2);
   color: var(--primary);
   cursor: help;
   font-weight: 600;
@@ -1665,13 +1667,13 @@ button.link {
   transform: translateX(14px);
 }
 
-/* 质量滑块 */
-.range-row {
+/* 质量滑块（与历史区间的 .range-row 分家：后者是胶囊组，这里是滑条+数值） */
+.slider-row {
   display: flex;
   align-items: center;
   gap: 9px;
 }
-.range-row input[type='range'] {
+.slider-row input[type='range'] {
   flex: 1;
   -webkit-appearance: none;
   appearance: none;
@@ -1682,7 +1684,7 @@ button.link {
   padding: 0;
   border: 0;
 }
-.range-row input[type='range']::-webkit-slider-thumb {
+.slider-row input[type='range']::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
   width: 16px;
@@ -1693,7 +1695,7 @@ button.link {
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
   cursor: pointer;
 }
-.range-row .range-val {
+.slider-row .range-val {
   min-width: 30px;
   text-align: center;
   font-weight: 700;
@@ -1748,6 +1750,9 @@ button.link {
 }
 .diag-row .diag-ver {
   font-variant-numeric: tabular-nums;
+}
+.diag-row .spacer {
+  flex: 1;
 }
 .diag-row .link {
   font-size: 11px;
@@ -2036,6 +2041,18 @@ button.link {
   gap: 12px;
   padding: 2px 2px 10px;
   font-size: 11.5px;
+}
+.rec-foot button.link:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.rec-foot .export-msg {
+  color: var(--muted);
+  font-size: 11px;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* 记录窗窄到一定程度：先让出「合作伙伴」，再让出「模板」，

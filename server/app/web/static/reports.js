@@ -30,6 +30,12 @@
             body: JSON.stringify({ date: day, push: true })
           }, 60000);
 
+          if (res.status === 401) {
+            // 会话过期：与概览页一致，直接去登录，别只弹一个"推送失败"
+            location.href = '/login';
+            return;
+          }
+
           if (res.data.pushed) {
             toast('推送成功', 'success');
             setTimeout(function () { location.reload(); }, 700);
@@ -39,7 +45,7 @@
         } catch (err) {
           toast('请求失败：' + err.message, 'error');
         }
-      });
+      }, '推送中…');
     });
   }
 
@@ -49,11 +55,45 @@
       var body = document.getElementById('report-body');
       if (!body) return;
       try {
-        await navigator.clipboard.writeText(body.textContent);
+        await copyText(body.textContent);
         toast('日报内容已复制', 'success');
       } catch (e) {
         toast('复制失败，请手动选中正文复制', 'error');
+      } finally {
+        copyBtn.focus();
       }
     });
+  }
+
+  function legacyCopy(text) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-1000px';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    var ok = false;
+    try {
+      ok = document.execCommand('copy');
+    } catch (e) {
+      ok = false;
+    }
+    document.body.removeChild(ta);
+    if (!ok) throw new Error('copy failed');
+  }
+
+  async function copyText(text) {
+    // HTTPS / localhost 走异步剪贴板；HTTP 或权限被拒时退回 execCommand
+    if (navigator.clipboard && window.isSecureContext) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return;
+      } catch (e) {
+        // 继续走后备方案
+      }
+    }
+    legacyCopy(text);
   }
 })();

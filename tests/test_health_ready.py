@@ -11,6 +11,7 @@ from __future__ import annotations
 import pytest
 
 from server.app.services import health_service
+from server.app.timeutil import business_today
 
 
 # ---------- 整体形状 ----------
@@ -27,7 +28,11 @@ def test_ready_returns_component_detail(client):
 
 def test_health_stays_liveness_only(client):
     body = client.get("/health").get_json()
-    assert body == {"ok": True, "status": "alive"}
+    assert body["ok"] is True and body["status"] == "alive"
+    # 死活探针只多带上传上限与业务日期：前者供客户端预检，后者让客户端
+    # 不要用本机时钟算"今天"（容器 TZ / 员工机时间漂移会让今日统计错一天）
+    assert body["max_upload_mb"] >= 1
+    assert body["today"] == business_today().isoformat()
 
 
 # ---------- 致命项：数据库 ----------

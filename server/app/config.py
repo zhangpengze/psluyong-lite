@@ -45,6 +45,10 @@ class Config:
     SESSION_COOKIE_SECURE = os.getenv("FORCE_HTTPS", "0") == "1"
     PERMANENT_SESSION_LIFETIME = 60 * 60 * 12  # 12 小时
     MAX_CONTENT_LENGTH = int(os.getenv("MAX_UPLOAD_MB", "64")) * 1024 * 1024
+    # 只有明确部署在反向代理后面才打开；直接暴露 8080 时开启会让客户端
+    # 伪造 X-Forwarded-For 绕过限流。TRUST_PROXY_HOPS 从外到内的代理层数。
+    TRUST_PROXY = os.getenv("TRUST_PROXY", "0") == "1"
+    TRUST_PROXY_HOPS = max(1, int(os.getenv("TRUST_PROXY_HOPS", "1")))
 
     # 数据库
     SQLALCHEMY_DATABASE_URI = os.getenv("DATABASE_URL", f"sqlite:///{DATA_DIR / 'app.db'}")
@@ -69,18 +73,6 @@ class Config:
     # 不自动往群里补推（否则一次宕机 5 天，群里会被 5 份旧日报淹没）
     REPORT_MISS_LOOKBACK_DAYS = int(os.getenv("REPORT_MISS_LOOKBACK_DAYS", "7"))
 
-    # 官方 QQ 机器人（QQ 开放平台 /v2 OpenAPI）。三个值都在 q.qq.com 后台拿。
-    # 为什么不走"登录一个真 QQ 号"的第三方协议端（NapCat 等）：那是把真号当机器人，
-    # 且 NapCat 的授权明确禁止未经许可的衍生分发——打进安装包就是在分发。
-    QQ_BOT_APPID = os.getenv("QQ_BOT_APPID", "").strip()
-    QQ_BOT_SECRET = os.getenv("QQ_BOT_SECRET", "").strip()
-    # 群的 openid，**不是群号**：它是机器人进群/@ 事件里带的 group_openid，
-    # 填成 123456789 这种群号只会被平台判 40054002。
-    QQ_BOT_GROUP_OPENID = os.getenv("QQ_BOT_GROUP_OPENID", "").strip()
-    # 接口域名。2026-08-10 起官方统一到 api.bot.qq.com（旧 api.sgroup.qq.com 已下线），
-    # 取 access_token 也在同一个域名下；留成可配是为了内网反代/私有网关。
-    QQ_BOT_API_BASE = os.getenv("QQ_BOT_API_BASE", "").strip()
-
     # 失败即时告警：录用失败立刻推群，不等当天日报
     ALERT_ON_FAILURE = os.getenv("ALERT_ON_FAILURE", "1") == "1"
     # 告警最小间隔秒数：PS 故障时批量失败不会把群刷爆
@@ -102,8 +94,27 @@ class Config:
     # 图片占用告警阈值（GB）：超过就推一次群，一天最多一次，避免刷屏
     DISK_ALERT_GB = float(os.getenv("DISK_ALERT_GB", "20"))
 
+    # 回收站保留期：软删除超过 N 天的记录连同图片彻底清理；0 = 不自动清理。
+    # 与磁盘告警配合，避免"回收站永远不释放空间"。
+    RETENTION_DAYS = int(os.getenv("RETENTION_DAYS", "90"))
+    RETENTION_HOUR = int(os.getenv("RETENTION_HOUR", "3"))
+    RETENTION_MINUTE = int(os.getenv("RETENTION_MINUTE", "50"))
+
+    # 独立告警 webhook：不经过日报通道，避免通道权限/白名单故障时
+    # 日报和运维告警一起静默。支持 generic / feishu / wecom / dingtalk。
+    ALERT_WEBHOOK_URL = os.getenv("ALERT_WEBHOOK_URL", "").strip()
+    ALERT_WEBHOOK_TYPE = os.getenv("ALERT_WEBHOOK_TYPE", "generic").strip().lower()
+
+    # 业务时区：所有"今日"统计与日报日期的唯一依据，与容器 TZ 解耦。
+    # 改这个等于改日期边界（例如换成 UTC 会让 08:00 前的记录算前一天）。
+    BUSINESS_TIMEZONE = os.getenv("BUSINESS_TIMEZONE", "Asia/Shanghai").strip() or "Asia/Shanghai"
+
+    # 日报/告警的出站通道名（bot/notifier.py 注册表）。默认空 = 未接入推送，
+    # 日报只生成存档、不发送；接入通道后改这里，业务代码不用动。
+    REPORT_SENDER = os.getenv("REPORT_SENDER", "").strip().lower()
+
     # 外部告警开关：备份失败 / 图片镜像失败 / 磁盘超阈值 / 定时日报推送失败时推群。
-    # 复用日报的推送通道（QQ_BOT_*），没配就只记日志 + 落本地告警流水。
+    # 复用日报的推送通道，没配就只记日志 + 落本地告警流水。
     ALERT_ON_OPS_FAILURE = os.getenv("ALERT_ON_OPS_FAILURE", "1") == "1"
 
 

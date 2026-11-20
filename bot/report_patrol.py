@@ -59,10 +59,11 @@ def patrol(app, today: date | None = None) -> dict:
     返回值给调度器包装层做告警判断用，不抛异常（单天失败不能让 job 死掉）。
     """
     from server.app.config import Config
+    from server.app.timeutil import business_today
 
     from .report import run_daily
 
-    today = today or date.today()
+    today = today or business_today()
     target = today - timedelta(days=1)
     result = run_daily(app, target, push=True, final=True)
     logger.info("日报终版巡检 %s：%s", target, result["message"])

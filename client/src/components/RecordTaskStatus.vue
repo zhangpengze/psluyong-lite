@@ -53,6 +53,9 @@ async function copyPath() {
        配置缺项不在这里重复：那句话就在主按钮上（按钮自己变成「去配置：…」），
        同一个窗口里两处说一件事只会让 360px 更挤。 -->
   <div v-if="busy" class="busy-line">
+    <svg class="bl-spin" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+      <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-dasharray="26 14" stroke-linecap="round" />
+    </svg>
     生成中请不要关闭软件或操作 Photoshop<span v-if="heartbeatStale">，耗时比平时长，请确认 PS 未卡在对话框</span>
     <span v-if="cancelVisible"> · 等太久可以点下方按钮取消</span>
   </div>
@@ -65,7 +68,14 @@ async function copyPath() {
           <path d="M5 8.2l2.1 2.1 4-4.2" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
         </svg>
       </span>
-      <span class="rb-name" :title="`${result.image_name}（点击复制路径）`" @click="copyPath">{{ result.image_name }}</span>
+      <span
+        class="rb-name"
+        role="button"
+        tabindex="0"
+        :title="`${result.image_name}（点击复制路径）`"
+        @click="copyPath"
+        @keydown.enter.prevent="copyPath"
+      >{{ result.image_name }}</span>
       <span class="rb-meta">{{ (result.duration_ms / 1000).toFixed(1) }}s</span>
       <span class="rb-sync" :class="result.uploaded ? 'ok' : 'warn'">
         {{ result.uploaded ? '已同步' : '已存本地' }}

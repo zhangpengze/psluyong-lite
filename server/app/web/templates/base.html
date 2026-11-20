@@ -86,10 +86,11 @@ try {
 </div>
 
 {# 确认弹窗：替代原生 confirm，Promise 化后调用方写法几乎不变 #}
-<div class="modal" id="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="confirm-title" aria-hidden="true">
+<div class="modal" id="confirm-modal" role="dialog" aria-modal="true"
+     aria-labelledby="confirm-title" aria-describedby="confirm-desc" aria-hidden="true">
   <div class="modal-card">
     <h2 id="confirm-title" data-modal-title>请确认</h2>
-    <p data-modal-message></p>
+    <p id="confirm-desc" data-modal-message></p>
     <div class="modal-actions">
       <button type="button" class="btn ghost" data-modal-cancel>取消</button>
       <button type="button" class="btn danger" data-modal-ok data-autofocus>确认</button>

@@ -108,17 +108,25 @@
   function closeAllDetails() {
     document.querySelectorAll('tr.detail-row').forEach(function (el) { el.remove(); });
     document.querySelectorAll('tr.row-click.open').forEach(function (el) {
-      el.classList.remove('open');
-      el.setAttribute('aria-expanded', 'false');
+      setExpanded(el, false);
     });
+  }
+
+  /* 展开状态挂在真正的按钮上：<tr> 不是可聚焦控件，aria-expanded 放它身上读屏不认 */
+  function setExpanded(tr, open) {
+    tr.classList.toggle('open', open);
+    var btn = tr.querySelector('[data-toggle-detail]');
+    if (!btn) return;
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    var label = open ? btn.dataset.collapseLabel : btn.dataset.expandLabel;
+    if (label) btn.setAttribute('aria-label', label);
   }
 
   async function toggleDetail(tr) {
     var next = tr.nextElementSibling;
     if (next && next.classList.contains('detail-row')) {
       next.remove();
-      tr.classList.remove('open');
-      tr.setAttribute('aria-expanded', 'false');
+      setExpanded(tr, false);
       return;
     }
 
@@ -126,21 +134,28 @@
 
     var detail = document.createElement('tr');
     detail.className = 'detail-row';
+    detail.id = 'detail-' + tr.dataset.id;
     var td = document.createElement('td');
     var colCount = tr.closest('table').querySelectorAll('thead th').length;
     td.colSpan = colCount;
 
     var loading = document.createElement('div');
     loading.className = 'detail-loading';
-    loading.textContent = '加载中…';
+    loading.setAttribute('role', 'status');
+    loading.setAttribute('aria-live', 'polite');
     td.appendChild(loading);
     detail.appendChild(td);
     tr.after(detail);
-    tr.classList.add('open');
-    tr.setAttribute('aria-expanded', 'true');
+    setExpanded(tr, true);
+    // 先挂进文档再写文字，aria-live 才会把"加载中…"播报出去
+    loading.textContent = '加载中…';
 
     try {
       var res = await fetchJSON('/api/v1/records/' + tr.dataset.id, {}, 12000);
+      if (res.status === 401) {
+        location.href = '/login';
+        return;
+      }
       if (!res.data.ok) throw new Error(res.data.error || '加载失败');
       td.replaceChildren(buildDetail(res.data.data));
     } catch (err) {
@@ -169,9 +184,14 @@
           method: 'DELETE',
           headers: { 'X-CSRF-Token': csrf }
         }, 15000);
+        if (res.status === 401) {
+          location.href = '/login';
+          return;
+        }
         if (res.data.ok) {
           toast('已删除，可在回收站恢复', 'success');
-          reloadKeepingScroll();
+          // 留 600ms 让 toast 先被看到，再刷新（立即 reload 会把提示一起冲掉）
+          setTimeout(reloadKeepingScroll, 600);
         } else {
           toast(res.data.error || '删除失败', 'error');
         }
@@ -196,9 +216,13 @@
           method: 'POST',
           headers: { 'X-CSRF-Token': csrf }
         }, 15000);
+        if (res.status === 401) {
+          location.href = '/login';
+          return;
+        }
         if (res.data.ok) {
           toast('已恢复', 'success');
-          reloadKeepingScroll();
+          setTimeout(reloadKeepingScroll, 600);
         } else {
           toast(res.data.error || '恢复失败', 'error');
         }
@@ -210,6 +234,14 @@
 
   /* ---------- 事件委托 ---------- */
   document.addEventListener('click', function (e) {
+    var toggle = e.target.closest('[data-toggle-detail]');
+    if (toggle) {
+      e.stopPropagation();
+      var owner = toggle.closest('tr.row-click');
+      if (owner) toggleDetail(owner);
+      return;
+    }
+
     var delBtn = e.target.closest('[data-delete]');
     if (delBtn) {
       e.stopPropagation();
@@ -228,15 +260,6 @@
     if (row && !e.target.closest('button, a, [data-full]')) {
       toggleDetail(row);
     }
-  });
-
-  // 键盘也能展开详情：tr 上有 tabindex=0，回车/空格触发
-  document.addEventListener('keydown', function (e) {
-    if (e.key !== 'Enter' && e.key !== ' ') return;
-    var row = e.target.closest && e.target.closest('tr.row-click');
-    if (!row || e.target.closest('button, a')) return;
-    e.preventDefault();
-    toggleDetail(row);
   });
 
   /* ---------- 筛选提交反馈 ---------- */

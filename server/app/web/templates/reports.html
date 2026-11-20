@@ -49,16 +49,21 @@
     {% endif %}
   </div>
 
-  <div class="card">
+  <div class="card report-preview">
     <h2>{{ selected or '日报预览' }}</h2>
     {% if content %}
       <pre class="report" id="report-body" tabindex="0" aria-label="日报正文">{{ content }}</pre>
+    {% elif file_missing %}
+      <div class="empty">
+        <div class="empty-title">该日报已不在</div>
+        <div>文件可能已被清理，可从历史日报里另选一份查看。</div>
+      </div>
     {% else %}
       <div class="empty">
         <div class="empty-title">还没有可预览的日报</div>
         <div>
-          日报由后端定时任务生成。配置 <code>NAPCAT_WEBHOOK</code> 与
-          <code>REPORT_GROUP_ID</code> 后每天 {{ report_schedule }} 自动推送。
+          日报由后端定时任务生成，每天 {{ report_schedule }} 自动生成并存档。
+          未接入推送通道时只在此页查看，不外发。
         </div>
       </div>
     {% endif %}

@@ -27,6 +27,24 @@ from .ps_info import _resolve_ps
 
 logger = logging.getLogger(__name__)
 
+# 服务端可达性探测缓存：/status 被三个窗口每 60 秒轮询，而服务端不可达时
+# 一次 health() 要等 3 秒超时——直接放在请求路径上会让首屏和每次轮询都卡住。
+# 按服务器地址分别缓存，改地址后立刻重新探测（不会拿旧地址的结果冒充）。
+_REACH: dict[str, tuple[float, bool]] = {}
+_REACH_TTL_S = 10.0
+
+
+def _server_reachable(client, base: str) -> bool:
+    import time
+
+    now = time.monotonic()
+    hit = _REACH.get(base)
+    if hit and now - hit[0] < _REACH_TTL_S:
+        return hit[1]
+    ok = client.health()
+    _REACH[base] = (now, ok)
+    return ok
+
 
 def register_status_routes(app: Flask, executor, _client) -> None:
     # ========== 状态 ==========
@@ -45,7 +63,9 @@ def register_status_routes(app: Flask, executor, _client) -> None:
         return jsonify(
             {
                 "ok": True,
-                "server_reachable": client.health(),
+                "server_reachable": _server_reachable(
+                    client, getattr(cfg, "server_url", "")
+                ),
                 "com_available": COM_AVAILABLE,
                 "platform": platform.platform(),
                 # 本机 Photoshop 的自动识别结果：路径/版本/怎么找到的。

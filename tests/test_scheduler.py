@@ -67,13 +67,23 @@ def ops_alerts(monkeypatch):
 
 
 def _configure_bot(monkeypatch) -> None:
-    """把"机器人已配好"摆齐。
+    """把"推送通道已接好"摆齐。
 
     调度器只在**配了推送通道**时才为"推失败"告警：没配的干净部署天天报红是噪音。
     """
-    monkeypatch.setattr(Config, "QQ_BOT_APPID", "appid")
-    monkeypatch.setattr(Config, "QQ_BOT_SECRET", "secret")
-    monkeypatch.setattr(Config, "QQ_BOT_GROUP_OPENID", "GROUP_OPENID_TEST")
+    from bot import notifier
+
+    class _Sender:
+        name = "test"
+
+        def config_problem(self, need_group: bool = True) -> str:
+            return ""
+
+        def send_text(self, content, group_id=None, description="通知"):
+            return True, "ok"
+
+    monkeypatch.setattr(notifier, "_REGISTRY", {"test": _Sender()})
+    monkeypatch.setattr(Config, "REPORT_SENDER", "test")
 
 
 def _cron_hm(trigger) -> tuple[str, str]:
@@ -108,7 +118,12 @@ def test_start_registers_three_jobs_on_config_schedule(app, backend, monkeypatch
 
     assert sched.started is True
     assert str(sched.timezone) == Config.TZ
-    assert set(sched.jobs) == {"daily_report", "report_patrol", "nightly_maintenance"}
+    assert set(sched.jobs) == {
+        "daily_report",
+        "report_patrol",
+        "nightly_maintenance",
+        "retention_cleanup",
+    }
     # cron 时点必须来自 Config（防止写死后配了不生效）
     assert _cron_hm(sched.jobs["daily_report"]["trigger"]) == ("6", "30")
     assert _cron_hm(sched.jobs["report_patrol"]["trigger"]) == ("9", "5")
@@ -117,6 +132,7 @@ def test_start_registers_three_jobs_on_config_schedule(app, backend, monkeypatch
     assert sched.jobs["nightly_maintenance"]["func"] is scheduler_mod.nightly_job
     assert callable(sched.jobs["daily_report"]["func"])
     assert callable(sched.jobs["report_patrol"]["func"])
+    assert callable(sched.jobs["retention_cleanup"]["func"])
     for job in sched.jobs.values():
         assert job["misfire_grace_time"] == 3600
         assert job["coalesce"] is True            # 连续错过只补跑一次
@@ -128,7 +144,12 @@ def test_duplicate_start_is_ignored(app, backend):
     scheduler_mod.start_scheduler(app)
 
     assert len(backend) == 1
-    assert set(backend[0].jobs) == {"daily_report", "report_patrol", "nightly_maintenance"}
+    assert set(backend[0].jobs) == {
+        "daily_report",
+        "report_patrol",
+        "nightly_maintenance",
+        "retention_cleanup",
+    }
 
 
 def test_start_warns_when_no_mirror_configured(app, backend, monkeypatch, caplog):
@@ -172,7 +193,7 @@ def test_daily_job_runs_report_and_stays_quiet(app, backend, ops_alerts, monkeyp
 
 
 def test_daily_job_alerts_when_configured_but_push_failed(app, backend, ops_alerts, monkeypatch):
-    """配了机器人却推送失败 → 必须推群告警（后台徽标没人天天点开看）"""
+    """配了推送通道却推送失败 → 必须推群告警（后台徽标没人天天点开看）"""
     _configure_bot(monkeypatch)
     monkeypatch.setattr(report_mod, "run_daily",
                         lambda *a, **k: {"pushed": False, "message": "已重试 3 次",
@@ -185,10 +206,13 @@ def test_daily_job_alerts_when_configured_but_push_failed(app, backend, ops_aler
 
 def test_daily_job_stays_quiet_when_bot_unconfigured(app, backend, ops_alerts, monkeypatch):
     """没配推送通道时不告警——同一通道本来就发不出去，告警只会堆日志"""
-    monkeypatch.setattr(Config, "QQ_BOT_APPID", "")
+    from bot import notifier
+
+    monkeypatch.setattr(notifier, "_REGISTRY", {})
+    monkeypatch.setattr(Config, "REPORT_SENDER", "")
     monkeypatch.setattr(report_mod, "run_daily",
                         lambda *a, **k: {"pushed": False,
-                                         "message": "未配置 QQ_BOT_APPID / QQ_BOT_SECRET，已跳过推送",
+                                         "message": "未配置推送通道，已跳过推送",
                                          "date": "2026-10-21", "path": "x"})
     sched = _start(app, backend)
     _run_daily_job(sched)
@@ -256,13 +280,13 @@ def test_patrol_job_alerts_when_final_push_failed(app, backend, ops_alerts, monk
         scheduler_mod, "patrol",
         lambda a, today=None: {
             "date": "2026-10-20", "pushed": False, "skipped": False,
-            "message": "error_code=40034102 机器人主动发言无权限", "missing": [],
+            "message": "error_code=40034102 主动消息失败, 无权限", "missing": [],
         },
     )
     _run_patrol_job(_start(app, backend))
 
     assert ops_alerts == [
-        ("日报终版补推失败", "日期 2026-10-20｜error_code=40034102 机器人主动发言无权限")
+        ("日报终版补推失败", "日期 2026-10-20｜error_code=40034102 主动消息失败, 无权限")
     ]
 
 

@@ -4,8 +4,8 @@
     Dockerfile            构建服务端镜像
     requirements.txt
     server/ bot/ core/    源码
-    docker-compose.yml    NAS 专用编排（extra_hosts 指向宿主机）
-    .env                  沿用本机密钥 + 已配好的 NapCat 设置
+    docker-compose.yml    NAS 专用编排
+    .env                  沿用本机密钥与推送通道配置
                           （--no-env 出厂包不含 .env，改放 .env.example）
     data/                 运行时数据（可用 --no-data 排除）
     0-操作步骤.txt        包内操作说明
@@ -53,27 +53,13 @@ README = """# psluyong-lite 服务端（NAS 部署版）
 3. **验证**：容器状态为「运行中」后，浏览器打开 `http://NAS的IP:8080/health/ready`，
    返回 ok 即成功。
 
-## 二、日报推送（官方 QQ 机器人）
+## 二、日报
 
-`.env` 里这三项必须填对，否则日报只生成不推送：
+日报每天按 `DAILY_REPORT_HOUR` / `DAILY_REPORT_MINUTE` 生成并归档到
+`data/reports/`，在后台「每日日报」页查看与下载。
 
-    QQ_BOT_APPID=<q.qq.com 后台的 AppID>
-    QQ_BOT_SECRET=<q.qq.com 后台的 AppSecret>
-    QQ_BOT_GROUP_OPENID=<群的 openid，不是群号>
-
-拿 `QQ_BOT_GROUP_OPENID`：服务端没有入站端点（@ 机器人不会进服务端日志），
-只能在开发机上跑 `python scripts/qqbot_spike.py` 自动抓——脚本不进 NAS 镜像。
-跑之前把开发机的出口公网 IP 加进机器人 IP 白名单（拿到 openid 后可删）。
-
-**必须做的两件事**（漏了就会一直 40034102 主动消息无权限）：
-1. 手机 QQ 打开该群 → 设置 → 机器人 → 打开「机器人主动在群聊内发言」；
-2. q.qq.com 后台把 NAS 的出口公网 IP 加进机器人 IP 白名单。
-
-验证推送：后台「每日日报」→ 选一天 → 点「重推此日报」，徽标变绿即可。
-
-> 老版本用 NapCat（登录一个真 QQ 号）推群，已整体移除。升级时把 `.env` 里的
-> `NAPCAT_WEBHOOK` / `NAPCAT_TOKEN` / `REPORT_GROUP_ID` 三行删掉，同时把 napcat
-> 容器停掉——它存的是一个真 QQ 的登录态，留着就是个风险点。
+项目不内置推送通道：需要外发时实现 `bot/notifier.py` 的 `Sender` 并 `register()`，
+再把通道名填到 `.env` 的 `REPORT_SENDER`。未配置时只在后台查看，不外发。
 
 ## 三、数据
 
@@ -91,11 +77,7 @@ README = """# psluyong-lite 服务端（NAS 部署版）
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
-| 40034102 主动消息失败, 无权限 | 群里没开「机器人主动在群聊内发言」 | 手机 QQ 群设置 → 机器人 → 打开该开关 |
-| 401 / 40013 | AppID/AppSecret 填错或已重置 | 到 q.qq.com 复制新值改 `.env`，重启项目 |
-| 40054002 group_openid 无效 | 填成了群号 | 按上面第二节的方法取真正的 openid |
-| 11244 频率限制 | 群主动消息 60 条/分钟、1000 条/天 | 等一分钟；超了就是有人在刷重推 |
-| 「该机器人去火星了」 | 出口 IP 不在白名单 | q.qq.com 后台补 IP 白名单 |
+| 日报页显示「未配置」 | 没接推送通道 | 正常状态；需要外发时实现 Sender 并配 `REPORT_SENDER` |
 | 员工客户端登录失败 | `API_KEY` 被改过 | `API_KEY` 必须与客户端里填的一致 |
 """
 
@@ -126,14 +108,12 @@ def _render_env(local: dict[str, str]) -> str:
         f"ADMIN_USERNAME={get('ADMIN_USERNAME', 'admin')}",
         f"ADMIN_PASSWORD={get('ADMIN_PASSWORD')}",
         "",
-        "# ===== 日报推送 =====",
+        "# ===== 日报 =====",
         "ENABLE_SCHEDULER=1",
         "DAILY_REPORT_HOUR=18",
         "DAILY_REPORT_MINUTE=0",
-        "# 官方机器人：AppID/AppSecret 在 q.qq.com 后台，openid 从群消息事件里取",
-        f"QQ_BOT_APPID={get('QQ_BOT_APPID')}",
-        f"QQ_BOT_SECRET={get('QQ_BOT_SECRET')}",
-        f"QQ_BOT_GROUP_OPENID={get('QQ_BOT_GROUP_OPENID')}",
+        "# 日报只生成存档、不外发；接入推送通道后填通道名（见 bot/notifier.py）",
+        f"REPORT_SENDER={get('REPORT_SENDER', '')}",
         "",
         "# ===== 其他 =====",
         "TZ=Asia/Shanghai",
@@ -228,7 +208,7 @@ def main() -> int:
             if src.is_dir():
                 total += _copy_tree(src, staging / name)
 
-        # 运维脚本单独带：容器内要能跑密钥轮换（docker compose exec web python scripts/...）。
+        # 运维脚本单独带：容器内要能跑密钥轮换（docker compose exec server python scripts/...）。
         # 不整目录拷——probe_*/shot_*/verify_* 这些开发探针没有上生产的理由。
         ops_script = ROOT / "scripts" / "rotate_secrets.py"
         if ops_script.exists():

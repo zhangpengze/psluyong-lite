@@ -32,6 +32,9 @@ from typing import Callable, Iterable, List, Tuple
 
 logger = logging.getLogger(__name__)
 
+# 一个候选来源：无参，返回它找到的 exe 路径列表
+Collector = Callable[[], List[str]]
+
 # 常见的 Photoshop 安装根。只放"几乎不会变"的几处，
 # 具体版本号交给目录名匹配（见 _INSTALL_DIR_RE）。
 _SCAN_ROOTS: Tuple[str, ...] = (

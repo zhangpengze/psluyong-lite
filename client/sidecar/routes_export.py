@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import logging
 import time
-from datetime import date
 
 from flask import Flask, jsonify, request
 
@@ -88,8 +87,9 @@ def register_export_routes(app: Flask, executor, _client) -> None:
             # 以前这里传的是空串，日志里看不出到底连的是哪个 PS
             "ps_path": _resolve_ps(cfg).path,
             # 生成当天的日期：离线记录可能隔天才补传，服务端不给就用补传当天，
-            # 日报/统计会把它算到错误的一天
-            "work_date": date.today().isoformat(),
+            # 日报/统计会把它算到错误的一天。日期以服务端业务日期为准，
+            # 不认员工机时钟（时区/手工改时间都会让"今天"错一天）。
+            "work_date": _client(cfg).business_today().isoformat(),
             # 以下仅用于任务完成后上报，worker 不读
             "template_id": template["id"],
             "template_name": template["name"],

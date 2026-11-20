@@ -98,7 +98,7 @@ class Record(db.Model):
     processing_ms = Column(Integer, default=0)
 
     is_deleted = Column(Boolean, nullable=False, default=False, index=True)
-    deleted_at = Column(DateTime)  # 软删除时间，回收站排序与日后自动清理用
+    deleted_at = Column(DateTime)  # 软删除时间：回收站排序 + 保留期清理的截止时间（RETENTION_DAYS）
     created_at = Column(DateTime, nullable=False, default=utcnow, index=True)
 
     __table_args__ = (

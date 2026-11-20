@@ -6,6 +6,20 @@ on:
   pull_request:
 
 jobs:
+  lint:
+    # 只跑"一定是 bug"的规则（F：未定义名/未使用 import/重复定义）。
+    # 不接格式检查：项目有自己的排版风格，不想为了 linter 全文件重排。
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install ruff
+        run: pip install ruff
+      - name: Ruff
+        run: ruff check .
+
   pytest:
     strategy:
       fail-fast: false

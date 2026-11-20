@@ -17,7 +17,7 @@
   --card-sub: #f8fafc;
   --text: #1a2233;
   --text-strong: #0f172a;
-  --muted: #6b7688;
+  --muted: #5f6b7c;
   --line: #e3e8f0;
   --line-strong: #cfd8e6;
 
@@ -25,13 +25,13 @@
   --primary-hover: #1d4ed8;
   --primary-soft: #eff4ff;
 
-  --green: #059669;
+  --green: #047857;
   --green-soft: #ecfdf5;
   --green-line: #a7f3d0;
   --orange: #b45309;
   --orange-soft: #fffbeb;
   --orange-line: #fde68a;
-  --red: #dc2626;
+  --red: #b91c1c;
   --red-soft: #fef2f2;
   --red-line: #fecaca;
 
@@ -50,6 +50,9 @@
 
   --radius: 12px;
   --radius-sm: 8px;
+
+  /* 登录页背景：亮色用品牌蓝；暗色另给一套低饱和深色，避免整屏发蓝 */
+  --login-grad: linear-gradient(135deg, #101828 0%, #1e3a8a 60%, #2563eb 100%);
 }
 
 /* 暗色：系统偏好 + 手动选择，两份值保持同步 */
@@ -91,6 +94,8 @@
     --bar-track: #232d3d;
     --bar-from: #3b82f6;
     --bar-to: #60a5fa;
+
+    --login-grad: linear-gradient(135deg, #0a0f17 0%, #121c2a 55%, #17283b 100%);
   }
 }
 
@@ -131,6 +136,8 @@
   --bar-track: #232d3d;
   --bar-from: #3b82f6;
   --bar-to: #60a5fa;
+
+  --login-grad: linear-gradient(135deg, #0a0f17 0%, #121c2a 55%, #17283b 100%);
 }
 
 * { box-sizing: border-box; }
@@ -243,7 +250,7 @@ code {
   box-shadow: var(--shadow);
   padding: 18px 20px;
 }
-.card h2 { margin: 0 0 14px; font-size: 14px; font-weight: 700; color: var(--text); display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.card h2 { margin: 0 0 14px; font-size: 14px; font-weight: 700; color: var(--text); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; }
 .card.flush { padding: 0; overflow: hidden; }
 .card.flush h2 { margin: 0; padding: 16px 20px 12px; }
 
@@ -286,10 +293,18 @@ table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 
 /* 表格横向滚动（表宽 760px，窄屏必须自己滚，不能把整页顶宽）。
    刻意不限制高度：容器一旦有 max-height 就会在任意一行中间截断，
-   看着像渲染 bug；20 条一页的长度交给页面滚动更自然。 */
+   看着像渲染 bug；20 条一页的长度交给页面滚动更自然。
+   宽表提示：ui.js 只在内容真的溢出时加 has-left / has-right，
+   对应的内阴影常驻在容器边缘，告诉用户"两边还有内容"。 */
 .table-wrap {
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
+}
+.table-wrap.has-left { box-shadow: inset 18px 0 14px -14px rgba(15, 23, 42, .5); }
+.table-wrap.has-right { box-shadow: inset -18px 0 14px -14px rgba(15, 23, 42, .5); }
+.table-wrap.has-left.has-right {
+  box-shadow: inset 18px 0 14px -14px rgba(15, 23, 42, .5),
+              inset -18px 0 14px -14px rgba(15, 23, 42, .5);
 }
 .table-wrap.short { max-height: none; }
 .table-wrap table { min-width: 760px; }
@@ -307,6 +322,14 @@ tbody tr:last-child td { border-bottom: 0; }
 td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
 td.mono { font-family: "SFMono-Regular", Consolas, monospace; font-size: 12.5px; color: var(--muted); white-space: nowrap; }
 td.clip { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 记录页 11 列：表宽不够时宁可横向滚动，也不要把中文压成逐字竖排 */
+table.records-table { min-width: 1060px; }
+table.records-table > tbody > tr.row-click > td { white-space: nowrap; }
+/* 行里多了展开按钮：略收内边距和两处截断列，把 1366 的富余找回来，避免多出横向滚动 */
+table.records-table th, table.records-table td { padding-left: 10px; padding-right: 10px; }
+table.records-table td.clip { max-width: 190px; }
+table.records-table .err-inline { max-width: 130px; }
 
 .thumb {
   width: 46px; height: 46px; border-radius: 7px; object-fit: cover;
@@ -381,8 +404,21 @@ select { min-width: 130px; }
 
 /* ===== 记录详情抽屉（点击行展开）===== */
 tr.row-click { cursor: pointer; }
-tr.row-click:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 tr.row-click.open td { background: var(--primary-soft); }
+/* 展开状态的 aria-expanded 挂在真正的按钮上（行本身不是可聚焦控件） */
+.row-toggle {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; padding: 0; margin-right: 4px;
+  border: 0; border-radius: 6px; background: transparent; color: var(--muted);
+  cursor: pointer; vertical-align: middle;
+}
+.row-toggle:hover { background: var(--card-sub); color: var(--text); }
+.row-toggle svg { transition: transform .15s ease; }
+tr.row-click.open .row-toggle svg,
+tr.partner-row.open .row-toggle svg { transform: rotate(180deg); }
+@media (prefers-reduced-motion: reduce) {
+  .row-toggle svg { transition: none; }
+}
 tr.detail-row td { background: var(--card-sub); padding: 0; }
 .detail-body { padding: 14px 16px; }
 .detail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px 20px; font-size: 13px; }
@@ -406,8 +442,12 @@ tr.detail-row td { background: var(--card-sub); padding: 0; }
 .toast.error { border-color: var(--red-line); background: var(--red-soft); color: var(--red); }
 .toast.info { border-color: var(--line-strong); background: var(--primary-soft); color: var(--primary); }
 .toast-msg { flex: 1; word-break: break-word; }
-.toast-close { cursor: pointer; opacity: .55; font-size: 15px; line-height: 1; padding: 0 2px; }
-.toast-close:hover { opacity: 1; }
+/* 关闭是 <button>：键盘可聚焦、有原生 role，样式按图标按钮重置 */
+.toast-close {
+  cursor: pointer; opacity: .55; font-size: 15px; line-height: 1;
+  padding: 0 2px; background: none; border: 0; color: inherit; font-family: inherit;
+}
+.toast-close:hover, .toast-close:focus-visible { opacity: 1; }
 .toast.out { opacity: 0; transform: translateY(6px); transition: opacity .2s ease, transform .2s ease; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) {
@@ -465,6 +505,12 @@ tr.detail-row td { background: var(--card-sub); padding: 0; }
 .gone-box .table-wrap { margin-top: 8px; max-height: 420px; }
 .gone-box td { color: var(--muted); }
 .gone-box td.name { text-decoration: line-through; }
+/* 区间内没有已删除记录时的回收站提示：仍给出入口，别让人误以为回收站是空的 */
+.gone-hint {
+  margin-top: 12px; padding: 10px 14px;
+  border: 1px dashed var(--line); border-radius: var(--radius-sm); background: var(--card);
+  font-size: 12.5px; color: var(--muted);
+}
 
 .pager { display: flex; gap: 6px; align-items: center; justify-content: flex-end; margin-top: 14px; font-size: 13px; color: var(--muted); }
 .pager a, .pager span { padding: 5px 11px; border-radius: 7px; border: 1px solid var(--line-strong); background: var(--card); color: var(--text); }
@@ -522,7 +568,7 @@ tr.detail-row td { background: var(--card-sub); padding: 0; }
 .login-wrap {
   min-height: 100vh; min-height: 100dvh;
   display: flex; align-items: center; justify-content: center;
-  background: linear-gradient(135deg, #101828 0%, #1e3a8a 60%, #2563eb 100%);
+  background: var(--login-grad);
   padding: 20px;
 }
 .login-card { width: 100%; max-width: 372px; background: var(--card); border-radius: 16px; padding: 32px 30px; box-shadow: 0 24px 60px rgba(6, 14, 30, .35); }
@@ -593,7 +639,6 @@ td.r, th.r { text-align: right; }
 .share-cell .share-num { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 tr.partner-row { cursor: pointer; }
-tr.partner-row:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 tr.partner-row.open td { background: var(--primary-soft); }
 .ptag { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; white-space: nowrap; }
 .ptag .dot { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 7px; }
@@ -642,22 +687,29 @@ tr.partner-row.flash-row td { animation: row-flash 1.8s ease-out; }
 /* ===== 移动端 ===== */
 @media (max-width: 900px) {
   .reports-layout { grid-template-columns: 1fr; }
+  /* 单列时先看正文，历史列表排到后面，否则正文会被列表挤出首屏 */
+  .reports-layout .report-preview { order: -1; }
 }
 @media (max-width: 760px) {
   .shell { flex-direction: column; }
   .sidebar {
     width: 100%; flex: none;
-    flex-direction: row; overflow-x: auto; align-items: center;
+    flex-direction: row; flex-wrap: wrap; overflow-x: visible; align-items: center;
     padding: 8px 10px; gap: 2px;
   }
-  .sidebar nav { flex-direction: row; gap: 2px; }
-  .brand { padding: 0 12px 0 4px; white-space: nowrap; font-size: 13px; }
+  /* 第一行放品牌与操作，导航独占第二行：退出登录/主题不能再被挤出视口 */
+  .sidebar nav {
+    order: 3; width: 100%; min-width: 0;
+    flex-direction: row; gap: 2px; overflow-x: auto;
+  }
+  .brand { padding: 0 12px 0 4px; white-space: nowrap; font-size: 13px; flex-shrink: 0; }
   .brand small { display: none; }
   .sidebar .spacer { display: none; }
   .sidebar .who { display: none; }
   .sidebar .who-login { display: none; }
-  .theme-btn { margin: 0 0 0 auto; padding: 8px 10px; border: 0; }
+  .theme-btn { order: 2; margin: 0 0 0 auto; padding: 8px 10px; border: 0; }
   .theme-btn .theme-label { display: none; }
+  .sidebar .logout-form { order: 2; }
   .sidebar a { padding: 8px 10px; white-space: nowrap; }
   .sidebar a svg { display: none; }
   .sidebar .logout-form button { padding: 8px 10px; white-space: nowrap; }
@@ -691,12 +743,22 @@ tr.partner-row.flash-row td { animation: row-flash 1.8s ease-out; }
   :root { color-scheme: light; }
   body { background: #fff; }
   .sidebar, .filter-bar, .quick-ranges, .range-bar, .range-error, .pager, .toast-host,
-  .theme-btn, .lightbox, .modal, .page-head .actions, .updated, td:last-child, .gone-box { display: none !important; }
+  .theme-btn, .lightbox, .modal, .page-head .actions, .updated, .gone-box,
+  .row-toggle, .detail-actions { display: none !important; }
   .shell { display: block; }
   .main { padding: 0; }
   .card { box-shadow: none; border-color: #ccc; break-inside: auto; }
-  .table-wrap { max-height: none !important; overflow: visible !important; }
-  table { font-size: 11px; }
+  /* 打印没有横向滚动：去掉滚动提示底色，让表格自己收进 A4 纵向 */
+  .table-wrap { max-height: none !important; overflow: visible !important; background: none !important; }
+  .table-wrap table, table.records-table { min-width: 0; }
+  table { font-size: 10px; table-layout: auto; }
+  th, td { padding: 6px 5px; }
+  /* 记录表最后一列只是操作按钮，打印时整列去掉；其它页面保留自己的列 */
+  table.records-table th:last-child,
+  table.records-table td:last-child { display: none !important; }
+  /* 打印不滚动，单元格不再强制单行，否则 11 列必然超出 A4 宽度 */
+  table.records-table > tbody > tr.row-click > td { white-space: normal; }
+  td.clip { max-width: 140px; }
   th { position: static; background: #f2f2f2; }
   thead { display: table-header-group; }  /* 每页重复表头 */
   tr { break-inside: avoid; }

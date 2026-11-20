@@ -23,10 +23,11 @@
     text.textContent = message;
     item.appendChild(text);
 
-    const close = document.createElement('span');
+    const close = document.createElement('button');
+    close.type = 'button';
     close.className = 'toast-close';
     close.textContent = '\u00d7';
-    close.setAttribute('aria-label', '\u5173\u95ed');
+    close.setAttribute('aria-label', '\u5173\u95ed\u63d0\u793a');
     item.appendChild(close);
 
     let timer = null;

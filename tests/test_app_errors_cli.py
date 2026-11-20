@@ -118,7 +118,10 @@ def test_api_413_is_json(probe_app):
     resp = probe_app.test_client().post("/api/__echo", data=b"x" * 1024)
 
     assert resp.status_code == 413
-    assert resp.get_json()["error"] == "上传文件超过大小限制"
+    body = resp.get_json()
+    assert body["error"].startswith("上传文件超过大小限制")
+    # 客户端预检要拿到具体上限，文案与 /health 的 max_upload_mb 一致
+    assert body["max_upload_mb"] >= 1
 
 
 def test_page_413_is_plain_text(probe_app):

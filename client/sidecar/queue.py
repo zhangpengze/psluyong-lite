@@ -87,6 +87,18 @@ def enqueue(fields: dict, image_path: str | None, blocked_reason: str = "") -> P
     return path
 
 
+def enqueue_dead(fields: dict, image_path: str | None, reason: str) -> None:
+    """首次上报就遇到永久失败（如 413）时，直接落死信留档。
+
+    不留在 pending：否则每一轮补传都会先撞上它，后面的正常记录永远发不出去。
+    """
+    path = enqueue(fields, image_path)
+    item = load(path)
+    if item is None:
+        return
+    to_dead(path, item, reason)
+
+
 def pending() -> list[Path]:
     _ensure()
     return sorted(QUEUE_DIR.glob("*.json"))

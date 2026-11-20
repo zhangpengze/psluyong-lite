@@ -9,8 +9,10 @@ from __future__ import annotations
 import json
 import logging
 import os
-from datetime import date, datetime
+from datetime import date
 from pathlib import Path
+
+from server.app.timeutil import business_now
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +61,7 @@ def save_push_status(day: date, status: dict) -> Path:
     status_dir.mkdir(parents=True, exist_ok=True)
     path = status_path(day)
     payload = dict(status)
-    payload["updated_at"] = datetime.now().isoformat(timespec="seconds")
+    payload["updated_at"] = business_now().isoformat(timespec="seconds")
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(tmp, path)

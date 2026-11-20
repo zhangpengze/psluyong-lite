@@ -15,8 +15,8 @@
     python scripts/rotate_secrets.py --yes --reveal     # 无人值守并把新值打到屏幕
 
 容器内（NAS）：
-    docker compose exec web python scripts/rotate_secrets.py --yes --backup-dir /tmp/env-backups
-    # 或在宿主机改 .env 后：docker compose up -d && docker compose exec web flask reset-password ...
+    docker compose exec server python scripts/rotate_secrets.py --yes --backup-dir /tmp/env-backups
+    # 或在宿主机改 .env 后：docker compose up -d && docker compose exec server flask reset-password ...
 
 安全约定（脚本自己守）：
   - 备份目录**不允许**落在仓库工作区内，指到里面直接退出（防误提交复发）
@@ -39,10 +39,9 @@ DEFAULT_ENV = ROOT / ".env"
 
 # 键 -> 生成时的字节数（ADMIN_PASSWORD 要人手输，短一点；其余给足熵）
 #
-# 注意 QQ_BOT_SECRET **不在**这里：它不是本地生成的随机串，而是 q.qq.com 后台
-# 签发、且只显示一次的凭证。脚本编一个新值写进 .env，机器人立刻全部 401，
-# 而脚本还会打印"轮换成功"——这比不轮换更糟。真泄露了要去后台重置 AppSecret
-# 再粘回来（DEPLOY.md 有步骤）。
+# 这里只放**本地生成**的随机串。第三方平台签发的凭证（如各类机器人的
+# AppSecret）不在此列：脚本编一个新值写进 .env，通道立刻全部 401，
+# 而脚本还会打印"轮换成功"——这比不轮换更糟。真泄露了要去平台后台重置。
 ROTATABLE = {
     "SECRET_KEY": 32,
     "API_KEY": 32,
@@ -269,7 +268,7 @@ def main(argv: list[str] | None = None) -> int:
         username = args.username or existing.get("ADMIN_USERNAME") or "admin"
         if args.no_db:
             print("\n[!] 已按 --no-db 跳过数据库密码重置；别忘了："
-                  "\n    docker compose exec web flask reset-password --username "
+                  "\n    docker compose exec server flask reset-password --username "
                   f"{username} --password '<新密码>'")
         else:
             print(f"\n管理员密码：{reset_admin_password_db(username, new_values['ADMIN_PASSWORD'])}")

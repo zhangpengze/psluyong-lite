@@ -12,6 +12,7 @@ from ..models import Record
 from ..overview import RangeError, get_overview, parse_limit, parse_range
 from ..panels import overview_csv, overview_html
 from ..services import stats_service
+from ..timeutil import business_today
 
 bp = Blueprint("stats", __name__, url_prefix="/api/v1/stats")
 
@@ -29,7 +30,7 @@ def _parse_date(value: str | None, default: date) -> date:
 @api_or_session
 def daily():
     """单日汇总：总量 + 按员工/模板/合作伙伴分布"""
-    day = _parse_date(request.args.get("date"), date.today())
+    day = _parse_date(request.args.get("date"), business_today())
     return jsonify(
         {
             "ok": True,
@@ -51,7 +52,7 @@ def trend():
     except ValueError:
         days = 7
 
-    end = _parse_date(request.args.get("end"), date.today())
+    end = _parse_date(request.args.get("end"), business_today())
     start = end - timedelta(days=days - 1)
 
     return jsonify(

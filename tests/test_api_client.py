@@ -235,8 +235,14 @@ def test_list_records_builds_full_date_window(api, monkeypatch):
     result = api.list_records("李四", size=30, start="2026-10-01", end="2026-10-24")
 
     params = calls[0]["params"]
-    assert params == {"size": 30, "employee": "李四", "start": "2026-10-01", "end": "2026-10-24"}
-    assert result == {"items": [{"id": 1}], "total": 42}  # total 是字符串也要转成 int
+    assert params == {
+        "size": 30,
+        "page": 1,
+        "employee": "李四",
+        "start": "2026-10-01",
+        "end": "2026-10-24",
+    }
+    assert result == {"items": [{"id": 1}], "total": 42, "page": 1, "pages": 1, "size": 30}
 
 
 def test_list_records_omits_blank_filters(api, monkeypatch):
@@ -245,8 +251,8 @@ def test_list_records_omits_blank_filters(api, monkeypatch):
 
     result = api.list_records("", size=60)
 
-    assert calls[0]["params"] == {"size": 60}
-    assert result == {"items": [], "total": 0}  # 缺 items/total 时给安全默认值
+    assert calls[0]["params"] == {"size": 60, "page": 1}
+    assert result == {"items": [], "total": 0, "page": 1, "pages": 1, "size": 60}  # 缺字段给安全默认值
 
 
 # ---------- 取图 ----------
@@ -340,3 +346,28 @@ def test_health_bypasses_system_proxy(api, monkeypatch):
     monkeypatch.setattr(api_mod.requests, "get", fake_get)
     api.health()
     assert seen["proxies"] == {"http": None, "https": None}
+
+
+# ---------- 业务日期 ----------
+
+def test_business_today_prefers_server(api, monkeypatch):
+    """客户端时钟不可信：日期边界以服务端 /health 的 today 为准"""
+    api_mod._SERVER_TODAY_CACHE.clear()
+    monkeypatch.setattr(
+        api_mod.requests,
+        "get",
+        lambda url, timeout, **kw: _Resp(payload={"today": "2026-01-02"}, content=b"{}"),
+    )
+    assert api.business_today().isoformat() == "2026-01-02"
+
+
+def test_business_today_falls_back_to_local_when_offline(api, monkeypatch):
+    from datetime import date
+
+    api_mod._SERVER_TODAY_CACHE.clear()
+
+    def boom(url, timeout, **kwargs):
+        raise requests.ConnectionError("refused")
+
+    monkeypatch.setattr(api_mod.requests, "get", boom)
+    assert api.business_today().isoformat() == date.today().isoformat()

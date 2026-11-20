@@ -128,7 +128,7 @@ function sizeText(bytes: number) {
     <span>{{ uploading ? '上传中…' : '点击选择 PSD 文件，或拖拽到此处' }}</span>
   </div>
 
-  <div v-if="templates.length" class="tpl-list" style="margin-top: 9px">
+  <div v-if="templates.length" class="tpl-list mt-3">
     <div v-for="t in templates" :key="t.id" class="tpl-row">
       <span class="tpl-name" :title="t.name">{{ t.name }}</span>
       <span class="tpl-size">{{ sizeText(t.size) }}</span>
@@ -144,7 +144,7 @@ function sizeText(bytes: number) {
       </button>
     </div>
   </div>
-  <div v-else class="hint" style="margin-top: 8px">还没有模板，先上传一个 PSD 吧</div>
+  <div v-else class="hint mt-2">还没有模板，先上传一个 PSD 吧</div>
 
   <div class="tpl-foot">
     <button type="button" class="link" @click="openDir">打开模板目录</button>

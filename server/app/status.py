@@ -161,9 +161,9 @@ def _due_day(now: datetime | None = None) -> date:
 def _report_row() -> dict:
     from .config import DATA_DIR
 
-    from bot.qqbot_sender import config_problem
+    from bot.notifier import config_problem
 
-    # "没配"和"配了但推失败"必须分开显示：前者是灰点（管理员还没接机器人），
+    # "没配"和"配了但推失败"必须分开显示：前者是灰点（管理员还没接通道），
     # 后者是红点（接了却推不出去，这才是事故）。只看推送状态文件的话，
     # 没配推送的部署会永远显示"日报没有推送记录"，像是天天出故障。
     problem = config_problem(need_group=True)

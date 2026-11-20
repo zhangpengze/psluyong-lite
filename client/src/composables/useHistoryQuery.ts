@@ -57,6 +57,10 @@ export function useHistoryQuery(opts: HistoryQueryOptions) {
 
   /** 服务端命中的总条数：可能大于本页拉回的条数（条数上限） */
   const total = ref(0)
+  const page = ref(1)
+  const pages = ref(1)
+  const PAGE_SIZE = 50
+  const loadingMore = ref(false)
   /** 服务端回显的"真正生效"区间：只填起始日时它会补上结束日，界面照它显示 */
   const spanStart = ref('')
   const spanEnd = ref('')
@@ -68,8 +72,9 @@ export function useHistoryQuery(opts: HistoryQueryOptions) {
   const templateOptions = computed(() => [...new Set(items.value.map((it) => it.template_name).filter(Boolean))])
   const partnerOptions = computed(() => [...new Set(items.value.map((it) => it.partner_name).filter(Boolean))])
 
-  /** 今日日期（本地）：work_date 是服务端按本地日期写入的 YYYY-MM-DD */
-  const todayStr = computed(() => localDateKey(new Date()))
+  /** 服务端业务日期：优先用它；拿不到（离线）才退回本机日期 */
+  const serverToday = ref('')
+  const todayStr = computed(() => serverToday.value || localDateKey(new Date()))
 
   const todayCount = computed(() => items.value.filter((it) => it.work_date === todayStr.value).length)
 
@@ -93,9 +98,13 @@ export function useHistoryQuery(opts: HistoryQueryOptions) {
     )
   })
 
-  /** silent：手动刷新时保留当前列表，不闪骨架屏 */
-  async function load(silent = false) {
-    if (silent) {
+  /** silent：手动刷新时保留当前列表，不闪骨架屏；append：加载下一页 */
+  async function load(silent = false, append = false) {
+    const nextPage = append ? page.value + 1 : 1
+    if (append) {
+      if (loadingMore.value || nextPage > pages.value) return
+      loadingMore.value = true
+    } else if (silent) {
       refreshing.value = true
     } else {
       loading.value = true
@@ -103,10 +112,15 @@ export function useHistoryQuery(opts: HistoryQueryOptions) {
     error.value = ''
     try {
       const res = custom.value
-        ? await api.history('custom', dStart.value, dEnd.value)
-        : await api.history(range.value)
-      items.value = res.items ?? []
+        ? await api.history('custom', dStart.value, dEnd.value, nextPage, PAGE_SIZE)
+        : await api.history(range.value, '', '', nextPage, PAGE_SIZE)
+      const incoming = res.items ?? []
+      // 日期口径以服务端为准：员工机时钟/时区不对时，"今天"仍然对得上
+      if (res.today) serverToday.value = res.today
+      items.value = append ? [...items.value, ...incoming] : incoming
       total.value = res.total ?? items.value.length
+      page.value = res.page ?? nextPage
+      pages.value = res.pages ?? 1
       spanStart.value = res.start || ''
       spanEnd.value = res.end || ''
       if (!res.ok) error.value = res.error || '加载失败'
@@ -115,6 +129,38 @@ export function useHistoryQuery(opts: HistoryQueryOptions) {
     } finally {
       loading.value = false
       refreshing.value = false
+      loadingMore.value = false
+    }
+  }
+
+  /** 加载下一页；筛选条件不变，只在已加载的数据上做本地筛选 */
+  function loadMore() {
+    if (page.value < pages.value) void load(false, true)
+  }
+
+  /** 导出当前区间（含自定义日期）到本机 CSV */
+  const exporting = ref(false)
+  const exportMsg = ref('')
+  async function exportRecords() {
+    if (exporting.value) return
+    exporting.value = true
+    exportMsg.value = ''
+    try {
+      const res = custom.value
+        ? await api.exportMyRecords('custom', dStart.value, dEnd.value)
+        : await api.exportMyRecords(range.value)
+      if (!res.ok) {
+        exportMsg.value = res.error || '导出失败'
+        return
+      }
+      exportMsg.value = res.truncated
+        ? '已导出（服务端单次上限，较旧记录未包含）'
+        : `已导出 ${res.path?.split(/[\\/]/).pop() || 'CSV'}`
+      if (res.dir) void api.openFolder(res.dir)
+    } catch (e) {
+      exportMsg.value = e instanceof Error ? e.message : '导出失败'
+    } finally {
+      exporting.value = false
     }
   }
 
@@ -186,7 +232,7 @@ export function useHistoryQuery(opts: HistoryQueryOptions) {
     parts.push(`共 ${total.value} 条`)
     if (includesToday.value) parts.push(`今日 ${todayCount.value}`)
     if (displayItems.value.length !== items.value.length) parts.push(`显示 ${displayItems.value.length} 条`)
-    else if (total.value > items.value.length) parts.push(`只显示最近 ${items.value.length} 条`)
+    else if (items.value.length < total.value) parts.push(`已加载 ${items.value.length}/${total.value} 条`)
     return parts.join(' · ')
   })
 
@@ -218,6 +264,13 @@ export function useHistoryQuery(opts: HistoryQueryOptions) {
     partnerOptions,
     summary,
     groups,
+    page,
+    pages,
+    loadingMore,
+    loadMore,
+    exporting,
+    exportMsg,
+    exportRecords,
     pickQuick,
     clearDates,
     toggleDay,

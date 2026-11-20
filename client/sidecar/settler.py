@@ -28,6 +28,7 @@ from pathlib import Path
 
 from . import task_paths
 from .config import app_data_dir, load_config
+from .config_schema import ClientConfig
 from .ps_info import _resolve_ps
 from .reporter import record_fields, submit_fields
 from .worker import read_json, write_json_atomic

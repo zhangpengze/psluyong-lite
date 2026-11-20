@@ -1,4 +1,4 @@
-"""日报推送测试：不连真机器人，用 conftest 的假接口验证重试/跳过/状态落盘"""
+"""日报生成与推送状态测试：用 conftest 的假通道验证状态落盘与告警节流"""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 
-from bot import qqbot_sender
 from bot import report as report_mod
 from server.app.config import Config
 
@@ -24,82 +23,6 @@ def isolated_data_dir(monkeypatch, tmp_path):
 
     monkeypatch.setattr(config_mod, "DATA_DIR", tmp_path)
     return tmp_path
-
-
-def test_push_success_first_try(qqbot):
-    ok, msg = report_mod.push_to_group("测试日报内容")
-
-    assert ok is True
-    assert msg == "推送成功"
-    assert len(qqbot.sent) == 1
-    assert qqbot.headers[0]["Authorization"] == "QQBot test-token"
-
-
-def test_push_retries_then_succeeds(qqbot):
-    """前两次失败第三次成功：必须重试且最终报成功"""
-    qqbot.refuse_http(500, "boom")
-    qqbot.refuse_http(502, "bad gateway")
-
-    ok, msg = report_mod.push_to_group("测试日报内容")
-
-    assert ok is True, msg
-    assert qqbot.send_attempts == 3  # 三次全用掉
-
-
-def test_push_fails_after_all_attempts(qqbot, monkeypatch):
-    """一直连不上：重试满 3 次后报失败，消息里带重试次数"""
-    import requests
-
-    qqbot.send_raise = requests.RequestException("connection refused")
-
-    ok, msg = report_mod.push_to_group("测试日报内容")
-
-    assert ok is False
-    assert qqbot.send_attempts == qqbot_sender.PUSH_ATTEMPTS == 3
-    assert "已重试 3 次" in msg
-
-
-def test_push_ok_http_but_failed_body_is_failure(qqbot):
-    """HTTP 200 + err_code 必须判失败（真事故形态）
-
-    群没开「机器人主动在群聊内发言」/ 群 openid 失效 / 机器人被移出群，
-    平台全部回 200。以前只看状态码，于是日志、徽标、仪表盘一起绿，
-    群里一条消息都没有，兜底告警也永远不会触发。
-    """
-    qqbot.refuse(40034102, "主动消息失败, 无权限")
-
-    ok, msg = report_mod.push_to_group("测试日报内容")
-
-    assert ok is False, "HTTP 200 但平台拒发，不能报成功"
-    assert "40034102" in msg
-    assert qqbot.send_attempts == 1, "业务拒绝重发同样失败，不该重试"
-
-
-def test_push_4xx_not_retried(qqbot):
-    """4xx 是请求本身被拒（openid 写错/机器人不在群里），重试只让人晚 20 秒才知道"""
-    qqbot.refuse_http(403, "forbidden")
-
-    ok, msg = report_mod.push_to_group("x")
-
-    assert ok is False
-    assert qqbot.send_attempts == 1
-    assert "不重试" in msg
-
-
-def test_run_daily_records_not_pushed_when_body_failed(app, isolated_data_dir, qqbot):
-    """推送状态文件必须跟着真实结果走：body 失败就不能写「已推送」"""
-    qqbot.refuse(40034102, "主动消息失败, 无权限")
-    day = date(2026, 10, 19)
-
-    result = report_mod.run_daily(app, day, push=True)
-
-    assert result["pushed"] is False
-    status_file = isolated_data_dir / "reports" / "2026-10-19.status.json"
-    data = json.loads(status_file.read_text(encoding="utf-8"))
-    assert data["pushed"] is False
-    assert "40034102" in data["message"]
-    assert Path(result["path"]).exists(), "推送失败不影响日报存档"
-
 
 
 def test_manual_run_without_push_keeps_pushed_badge(admin_client, admin_csrf, isolated_data_dir):
@@ -118,26 +41,6 @@ def test_manual_run_without_push_keeps_pushed_badge(admin_client, admin_csrf, is
     data = json.loads((isolated_data_dir / "reports" / "2026-10-18.status.json").read_text(encoding="utf-8"))
     assert data["pushed"] is True, "只生成不推送把历史徽标覆盖了"
     assert data["message"] == "推送成功"
-
-
-def test_push_skipped_when_unconfigured(qqbot, monkeypatch):
-    """没配机器人：直接跳过，一次 HTTP 都不发"""
-    monkeypatch.setattr(Config, "QQ_BOT_APPID", "")
-
-    ok, msg = report_mod.push_to_group("x")
-    assert ok is False
-    assert "QQ_BOT_APPID" in msg
-    assert qqbot.urls == []
-
-
-def test_push_skipped_when_no_group_openid(qqbot, monkeypatch):
-    """配了机器人但没配群 openid：跳过，不发请求"""
-    monkeypatch.setattr(Config, "QQ_BOT_GROUP_OPENID", "")
-
-    ok, msg = report_mod.push_to_group("x")
-    assert ok is False
-    assert "QQ_BOT_GROUP_OPENID" in msg
-    assert qqbot.urls == []
 
 
 def test_save_push_status_roundtrip():
@@ -368,19 +271,18 @@ def test_daily_report_unchanged_shape(app, clean_db):
 # ---------- 失败即时告警 ----------
 
 @pytest.fixture
-def alert_cfg(qqbot, monkeypatch):
-    """复用假机器人接口，另把告警间隔拉到 300s 并清空门控"""
+def alert_cfg(fake_notifier, monkeypatch):
+    """复用假通道，另把告警间隔拉到 300s 并清空门控"""
     report_mod.reset_alert_throttle()
     monkeypatch.setattr(Config, "ALERT_MIN_INTERVAL_S", 300)
-    yield qqbot
+    yield fake_notifier
     report_mod.reset_alert_throttle()
 
 
-def test_push_alert_sends_to_group(alert_cfg):
+def test_push_alert_sends_to_channel(alert_cfg):
     ok, _ = report_mod.push_alert("⚠️ 录用失败\n员工：张三")
 
     assert ok is True
-    assert alert_cfg.urls[-1].endswith("/v2/groups/GROUP_OPENID_TEST/messages")
     assert "录用失败" in alert_cfg.texts[0]
 
 
@@ -390,7 +292,7 @@ def test_push_alert_throttles_second_call(alert_cfg):
     ok, msg = report_mod.push_alert("第二条")
     assert ok is False
     assert "已抑制" in msg
-    assert len(alert_cfg.sent) == 1
+    assert len(alert_cfg.texts) == 1
 
 
 def test_push_alert_not_swallowed_right_after_boot(alert_cfg, monkeypatch):
@@ -415,21 +317,21 @@ def test_push_alert_not_swallowed_right_after_boot(alert_cfg, monkeypatch):
     assert "已抑制" in msg2
 
 
-def test_push_alert_skipped_when_unconfigured(qqbot, monkeypatch):
-    """没配机器人：静默跳过，不发请求"""
+def test_push_alert_skipped_when_unconfigured(fake_notifier, monkeypatch):
+    """没配通道：静默跳过，一次发送都不发生"""
     report_mod.reset_alert_throttle()
-    monkeypatch.setattr(Config, "QQ_BOT_APPID", "")
+    fake_notifier.problem = "未配置推送通道"
 
     ok, msg = report_mod.push_alert("x")
     assert ok is False
-    assert "QQ_BOT_APPID" in msg
-    assert qqbot.urls == []
+    assert "未配置" in msg
+    assert fake_notifier.calls == []
 
 
 # ---------- 正文长度上限（单条消息） ----------
-# 伙伴数 × 模板名能轻易把日报撑到上千行，而官方接口对超长内容是整条拒收
-# （err_code）。那种失败会判成"推送失败"，于是最忙的那天（数据最多、最该
-# 报出去的那天）群里一条消息都没有。
+# 伙伴数 × 模板名能轻易把日报撑到上千行，而推送接口对超长内容通常是整条拒收。
+# 那种失败会判成"推送失败"，于是最忙的那天（数据最多、最该
+# 报出去的那天）一条消息都发不出去。
 # 处理方式：只截"要发出去的那份"，存档的 .md 永远是全文。
 
 
@@ -473,19 +375,19 @@ def test_clamp_keeps_whole_lines():
         assert line in original, f"截断把一行切坏了：{line!r}"
 
 
-def test_push_sends_the_clamped_text(qqbot):
+def test_push_sends_the_clamped_text(fake_notifier):
     """真正发出去的那份必须是截断后的：只算不截等于没做"""
     from bot.report_render import MESSAGE_MAX_BYTES
 
     ok, _ = report_mod.push_to_group(_long_report(300))
 
     assert ok is True
-    text = qqbot.texts[0]
+    text = fake_notifier.texts[0]
     assert len(text.encode("utf-8")) <= MESSAGE_MAX_BYTES + 200, "还是超了上限"
     assert "已省略" in text
 
 
-def test_run_daily_pushes_clamped_but_archives_full(app, isolated_data_dir, qqbot, monkeypatch):
+def test_run_daily_pushes_clamped_but_archives_full(app, isolated_data_dir, fake_notifier, monkeypatch):
     """存档是全文、发送是截断——"完整版见后台"这句承诺得是真的"""
     from bot.report_render import MESSAGE_MAX_BYTES
 
@@ -496,7 +398,7 @@ def test_run_daily_pushes_clamped_but_archives_full(app, isolated_data_dir, qqbo
 
     archived = Path(result["path"]).read_text(encoding="utf-8")
     assert archived == huge, "存档必须是全文，否则「完整版见后台」是假的"
-    pushed = qqbot.texts[0]
+    pushed = fake_notifier.texts[0]
     assert len(pushed.encode("utf-8")) < len(huge.encode("utf-8"))
     assert len(pushed.encode("utf-8")) <= MESSAGE_MAX_BYTES + 200
     assert result["content"] == huge, "接口返回的正文仍应是全文（后台页面要显示它）"

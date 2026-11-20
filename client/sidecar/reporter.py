@@ -83,14 +83,60 @@ def submit_fields(
     client = client_factory(cfg)
 
     if not success:
-        # 失败的尝试也入库——否则"今天怎么这么慢"永远查不出原因
+        # 失败的尝试也入库——否则"今天怎么这么慢"永远查不出原因。
+        # 断网/服务端故障时同样进离线队列，不能只打一行日志就丢掉。
         try:
             client.submit_record(fields, None)
+        except ServerError as e:
+            if e.status in queue.DISCARD_STATUS:
+                logger.warning("失败记录被服务端拒绝，不重试: %s", e.message)
+            elif e.status == 409:
+                logger.info("失败记录对应日期已有成功记录，忽略: %s", e.message)
+            else:
+                blocked_reason = ""
+                if e.status in queue.BLOCKING_STATUS or e.status == 429:
+                    blocked_reason = f"HTTP {e.status}: {e.message}"
+                queue.enqueue(fields, None, blocked_reason=blocked_reason)
+                logger.info("失败记录已进入离线队列（HTTP %s）", e.status)
         except Exception as e:  # noqa: BLE001 - 失败上报不许挡住给员工的响应
-            logger.warning("失败记录上报失败: %s", getattr(e, "message", e))
+            queue.enqueue(fields, None)
+            logger.warning("失败记录上报失败，已存本地待补传: %s", getattr(e, "message", e))
         return {"ok": False, "error": fields.get("error_message") or "生成失败", "uploaded": False}
 
     uploaded, queued, upload_message, record_id, duplicate = False, False, "", None, False
+    dead_lettered = False
+
+    # 上传前先按服务端公布的上限拦一刀。超大文件发出去只会得到一个 413，
+    # 然后永远补传不成功；本地明确告诉员工，别让它进队列。
+    if image_path and image_path.exists():
+        size = image_path.stat().st_size
+        limit = client.upload_limit_bytes()
+        if size > limit:
+            limit_mb = client.upload_limit_mb()
+            size_mb = size / 1024 / 1024
+            upload_message = (
+                f"成品图 {size_mb:.1f}MB，超过服务器允许的 {limit_mb:.0f}MB，本次未上传。"
+                "请降低导出质量或画布尺寸后重新生成；这条记录不会进入补传队列，不影响后续记录。"
+            )
+            logger.warning(
+                "成品图超过上传上限，已拦下: %s (%.1fMB > %.1fMB)",
+                image_path,
+                size_mb,
+                limit_mb,
+            )
+            return {
+                "ok": True,
+                "image_path": str(image_path),
+                "image_name": image_path.name,
+                "uploaded": False,
+                "queued": False,
+                "dead_lettered": False,
+                "duplicate": False,
+                "upload_message": upload_message,
+                "record_id": None,
+                "flushed": queue.empty_result(),
+            }
+
     try:
         record = client.submit_record(fields, image_path)
         uploaded = True
@@ -112,6 +158,18 @@ def submit_fields(
             # 400/422：参数或图片本身不合法，重试永远不会成功。
             # 塞进离线队列只会变成补不成功的毒记录，还会堵住后面的正常记录。
             upload_message = f"服务器拒绝了这条记录（{e.status}）：{e.message}"
+        elif e.status == 413:
+            # 413 是"这个文件永远传不上去"，不是临时环境问题。
+            # 直接落死信留档，绝不留在 pending，否则会堵住后面所有记录。
+            reason = f"HTTP 413: {e.message}"
+            if image_path:
+                queue.enqueue_dead(fields, str(image_path), reason)
+            dead_lettered = True
+            upload_message = (
+                f"成品图超过服务器/反代上传上限（{e.message}），本次未上传，已放入死信留档。"
+                "请降低导出质量或画布尺寸后重新生成；后续记录不会被它卡住。"
+            )
+            logger.warning("记录因 413 转入死信: %s", reason)
         else:
             # 401/403/404/429/5xx 都不是"这条数据有问题"，而是配置或环境问题
             # （Key 轮换没同步、地址指向旧版本、被限流、服务端故障）。
@@ -139,6 +197,7 @@ def submit_fields(
         "image_name": image_path.name if image_path else "",
         "uploaded": uploaded,
         "queued": queued,
+        "dead_lettered": dead_lettered,
         # 幂等补记：服务端已有记录，等同于 uploaded
         "duplicate": duplicate,
         "upload_message": upload_message,

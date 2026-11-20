@@ -4,13 +4,13 @@
 设计取舍：
   - 报告先落盘成 Markdown（data/reports/YYYY-MM-DD.md），再尝试推送。
     推送失败不影响存档，后台"每日日报"页仍能看到当天数据。
-  - 推送走官方 QQ 机器人（see qqbot_sender.py）。没配机器人时只落盘 + 记日志，
-    不报错——本地开发和没接机器人的部署不该因此炸掉。
+  - 推送走 `notifier` 当前注册的通道（默认未接入）。没通道时只落盘 + 记日志，
+    不报错——本地开发和不推送的部署不该因此炸掉。
   - 单日与区间（本周/本月）共用一套「_collect_stats + _render」：
     区间版只多一个「按日」段落，统计口径完全一致。
 
 文件拆分（单文件 ≤300 行）：区间统计在 report_stats.py，落盘在 report_store.py，
-告警与节流在 report_alert.py，HTTP 与鉴权在 qqbot_sender.py；
+告警与节流在 report_alert.py，出站通道在 notifier.py；
 本文件保留渲染与 run_daily 编排——测试以 bot.report 为 monkeypatch 面
 （push_to_group / PARTNER_TEMPLATE_LIMIT），这些名字必须留在本模块。
 """
@@ -18,9 +18,11 @@
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 
-from .qqbot_sender import push_to_group
+from server.app.timeutil import business_now, business_today
+
+from .notifier import send_text as push_to_group
 from .report_alert import (
     OPS_ALERT_MIN_INTERVAL_S,
     push_alert,
@@ -46,7 +48,7 @@ def _render(stats: dict, final: bool = False) -> str:
 
 def build_daily_report(app, day: date | None = None, final: bool = False) -> str:
     """生成某天的日报（区间版的特例，保持原签名）"""
-    day = day or date.today()
+    day = day or business_today()
     return _render(_collect_stats(app, day, day), final=final)
 
 
@@ -79,7 +81,7 @@ def run_daily(
 
     final=True 表示"次日终版"：18:00 之后补录的记录这才进得来。
     """
-    day = day or date.today()
+    day = day or business_today()
     stats = _collect_stats(app, day, day)
     content = _render(stats, final=final)
     path = save_report(app, content, day)
@@ -105,7 +107,7 @@ def run_daily(
             }
         )
         if pushed and not skipped:
-            status["pushed_at"] = datetime.now().isoformat(timespec="seconds")
+            status["pushed_at"] = business_now().isoformat(timespec="seconds")
             status["attempts"] = int(prev.get("attempts") or 0) + 1
             status["last_error"] = ""
         elif not pushed:
@@ -115,7 +117,7 @@ def run_daily(
             status["pushed_at"] = prev.get("pushed_at")
         if final:
             status["final"] = True
-            status["final_at"] = datetime.now().isoformat(timespec="seconds")
+            status["final_at"] = business_now().isoformat(timespec="seconds")
         save_push_status(day, status)
 
     return {
@@ -130,7 +132,7 @@ def run_daily(
 
 
 def yesterday() -> date:
-    return date.today() - timedelta(days=1)
+    return business_today() - timedelta(days=1)
 
 
 __all__ = [
@@ -140,7 +142,7 @@ __all__ = [
     "build_period_report",
     "push_alert",
     "push_ops_alert",
-    # 推送实现在 qqbot_sender，这里只做转发——名字留在 report 是因为
+    # 推送实现在 notifier，这里只做转发——名字留在 report 是因为
     # run_daily 与接口层都以 bot.report 为门面（也方便测试直接打桩）。
     "push_to_group",
     "reset_alert_throttle",

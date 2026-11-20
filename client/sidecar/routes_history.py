@@ -33,13 +33,11 @@ def register_history_routes(app: Flask, _client) -> None:
         except ValueError:
             return None
 
-    @app.get("/history")
-    def history():
-        cfg = load_config()
-        if not cfg.employee_name:
-            return jsonify({"ok": True, "items": [], "total": 0, "range": "7", "start": "", "end": ""})
+    def _resolve_range(today):
+        """把 range/start/end 收敛成 (raw_range, start_d, end_d)。
 
-        today = date.today()
+        today 由调用方从服务端业务日期传入——客户端本机时钟不可信。
+        """
         raw_range = str(request.args.get("range") or "7")
 
         if raw_range == "custom":
@@ -63,25 +61,56 @@ def register_history_routes(app: Flask, _client) -> None:
 
         if start_d > end_d:
             start_d, end_d = end_d, start_d
-        # 跨度大的区间才值得拉满：近 7 天拉 200 条纯属浪费带宽，而"全部"或
-        # 自选一个月必须给足，否则界面上「共 120 条 · 只显示最近 60 条」很难看。
-        size = 200 if (end_d - start_d).days >= 30 else 60
+        return raw_range, start_d, end_d
+
+    @app.get("/history")
+    def history():
+        cfg = load_config()
+        if not cfg.employee_name:
+            today = _client(cfg).business_today()
+            return jsonify(
+                {"ok": True, "items": [], "total": 0, "range": "7", "start": "", "end": "", "today": today.isoformat()}
+            )
+
+        client = _client(cfg)
+        today = client.business_today()
+        raw_range, start_d, end_d = _resolve_range(today)
+
+        # 分页由前端控制：默认每页 50，最多 200（服务端同样上限）。
+        # 不再用"区间大就固定拉 200"的硬截断——历史超过 200 条时员工
+        # 根本翻不到更早的记录。
+        try:
+            page = max(1, int(request.args.get("page") or 1))
+        except ValueError:
+            page = 1
+        try:
+            size = min(200, max(1, int(request.args.get("size") or 50)))
+        except ValueError:
+            size = 50
 
         try:
-            data = _client(cfg).list_records(
-                cfg.employee_name, size=size, start=start_d.isoformat(), end=end_d.isoformat()
+            data = client.list_records(
+                cfg.employee_name,
+                size=size,
+                page=page,
+                start=start_d.isoformat(),
+                end=end_d.isoformat(),
             )
             return jsonify(
                 {
                     "ok": True,
                     "items": data["items"],
                     "total": data["total"],
+                    "page": data.get("page", page),
+                    "pages": data.get("pages", 1),
                     "range": raw_range,
                     # 回显真正生效的区间：前端直接显示它，省得自己再算一遍
                     # （"只填了起始日"到底查到哪天，界面上必须能看见）
                     "start": start_d.isoformat(),
                     "end": end_d.isoformat(),
-                    "size": size,
+                    "size": data.get("size", size),
+                    # 业务日期以服务端为准，前端用它做"今天"的上限与默认区间
+                    "today": today.isoformat(),
                 }
             )
         except ServerError as e:
@@ -91,11 +120,52 @@ def register_history_routes(app: Flask, _client) -> None:
                     "error": e.message,
                     "items": [],
                     "total": 0,
+                    "page": page,
+                    "pages": 1,
                     "range": raw_range,
                     "start": start_d.isoformat(),
                     "end": end_d.isoformat(),
                 }
             ), 200
+
+    @app.get("/history/export")
+    def history_export():
+        """导出员工自己的记录（CSV）。
+
+        服务端导出接口本来就支持 employee 筛选，这里只负责把字节落盘到
+        本机 exports 目录；不让 webview 走 <a download>（Windows 上偶发没反应）。
+        """
+        from .config import app_data_dir  # 延迟导入，避免模块循环
+
+        cfg = load_config()
+        if not cfg.employee_name:
+            return jsonify({"ok": False, "error": "请先在设置里填写你的姓名"}), 400
+        raw_range, start_d, end_d = _resolve_range(_client(cfg).business_today())
+        try:
+            content, headers = _client(cfg).export_records(
+                cfg.employee_name, start=start_d.isoformat(), end=end_d.isoformat()
+            )
+        except ServerError as e:
+            return jsonify({"ok": False, "error": e.message}), 200
+
+        export_dir = app_data_dir() / "exports"
+        export_dir.mkdir(parents=True, exist_ok=True)
+        filename = f"我的记录_{start_d:%Y%m%d}_{end_d:%Y%m%d}.csv"
+        target = export_dir / filename
+        target.write_bytes(content)
+        return jsonify(
+            {
+                "ok": True,
+                "path": str(target),
+                "dir": str(export_dir),
+                "range": raw_range,
+                "start": start_d.isoformat(),
+                "end": end_d.isoformat(),
+                "bytes": len(content),
+                "truncated": headers.get("x-export-truncated") == "1",
+                "total": headers.get("x-export-total") or "",
+            }
+        )
 
     @app.get("/history/<int:record_id>/image")
     def history_image(record_id: int):

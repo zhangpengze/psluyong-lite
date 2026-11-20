@@ -20,11 +20,20 @@
 ### 1. 准备目录
 
 「文件管理」→ 共享文件夹 → 在 `docker` 下新建 `psluyong-lite`
-（完整路径 `/volume1/docker/psluyong-lite`）。上传这些内容：
+（完整路径 `/volume1/docker/psluyong-lite`）。手工部署必须上传这些内容：
 
-    Dockerfile  docker-compose.yml  requirements.txt  server/  bot/  core/
+    Dockerfile  docker-compose.yml  requirements.txt
+    .env.example  scripts/
+    server/  bot/  core/
 
-只要源码，**不要**把开发机上的 `server/data` 拷进去（见第 4 节）。
+- `.env.example` 是配置模板，第 1 节末尾直接 `cp` 成 `.env`；漏了它只能照文档手写。
+- `scripts/` 至少要有 `rotate_secrets.py`（密钥轮换）和 `preflight_check.py`
+  （上线自检）；整目录上传即可，不要只挑一个文件。
+- `docker-compose.yml` 用**仓库根目录那一份**（数据卷是 `./server/data`），
+  不要和 `deploy/nas/` 下给打包 zip 用的那份混用——两者的目录结构不同。
+- 只要源码，**不要**把开发机上的 `server/data` 拷进去（见第 4 节），
+  也不要上传 `.venv/`、`node_modules/`、`client/`（客户端在员工机上装）。
+
 然后准备 `.env`：
 
 ```bash
@@ -43,19 +52,22 @@ python -c "import secrets;print(secrets.token_urlsafe(32))"   # API_KEY
 > 绿联文件管理默认隐藏以 `.` 开头的文件，`cp` 之后看不到 `.env` 是正常的：
 > 文件管理 → 设置 → 常规设置 → 取消勾选「隐藏以 . 开头的文件」。
 
-### 2. 启动（项目 Compose，官方推荐方式）
+### 2. 启动（项目 Compose）
 
-【Docker】应用 → 【项目】→ 【创建】→ 项目目录选
-`/volume1/docker/psluyong-lite` → 粘贴 `docker-compose.yml` 的内容
-（或从本机导入该文件）→「立即部署」，系统会自动构建并启动容器。
-
-习惯命令行的可以开 SSH（控制面板 → 终端 → SSH）后操作：
+**推荐用流水线镜像**（§八）：`.env` 里写好 `PSLUYONG_IMAGE` / `PSLUYONG_IMAGE_TAG` 后，
+只拉取不构建：
 
 ```bash
 cd /volume1/docker/psluyong-lite
-docker compose up -d --build
+docker compose pull
+docker compose up -d
 docker compose logs -f server
 ```
+
+【Docker】应用 → 【项目】→ 【创建】→ 项目目录选
+`/volume1/docker/psluyong-lite` → 粘贴 `docker-compose.yml` 的内容
+（或从本机导入该文件）→「立即部署」。图形界面同样会读 `.env` 里的镜像变量；
+想现场构建才把 `build: .` 用上（`docker compose up -d --build`），见 §七 与 §八的说明。
 
 看到 `服务启动 http://0.0.0.0:8080` 即成功。浏览器打开 `http://NAS的IP:8080`
 （IP 在 控制面板 → 网络设置 → 网络连接 查看）。
@@ -67,7 +79,8 @@ docker compose logs -f server
   - `app.db` — SQLite 数据库（运行时旁边还会有 `app.db-wal` / `app.db-shm`，
     这是 WAL 模式的正常产物，**打包备份时一并带上或先停容器**）
   - `images/年/月/日/` — 成品图与缩略图
-  - `backups/` — 每天 03:30 自动热备（gzip，保留最近 10 份）
+  - `backups/` — 每天 03:30 自动热备（gzip，默认保留最近 10 份）。**建议按 3.2
+    改到第二块盘**，并用 `BACKUP_KEEP` 决定保留多少个恢复点
   - `reports/` — 每日日报 Markdown
 - 备份验证（在 NAS 上执行，能列出文件说明 Linux 文件锁正常）：
 
@@ -96,7 +109,7 @@ environment:
 ```bash
 # .env
 IMAGES_MIRROR_DIR=/app/mirror
-DISK_ALERT_GB=20          # 图片占用超过这个值推群提醒
+DISK_ALERT_GB=20          # 图片占用超过这个值发运维告警
 ```
 
 每天 03:30 的夜间任务会做增量镜像：只拷新增/变化的文件（按大小比对，不靠时间戳），
@@ -111,12 +124,54 @@ docker exec psluyong-lite python -m server.backup --mirror-images
 输出会列出缺失记录（record id / 日期 / 员工 / 期望路径）和前 50 个孤儿文件；
 缺失原图时退出码为 1，方便挂到外部监控上。
 
-#### 3.2 容器日志限流
+#### 3.2 备份目录独立到第二块盘（版本化快照，多个恢复点）
+
+默认备份写在 `data/backups/`，和数据库、成品图在同一块盘。整盘坏掉时
+"库和它的备份一起没"——等于没备。**推荐把备份目录放到另一块盘**：
+
+```yaml
+# docker-compose.yml
+volumes:
+  - ./server/data:/app/data
+  - /volume2/psluyong-backup:/app/backup   # 第二块盘 / 另一个存储池
+environment:
+  BACKUP_DIR: /app/backup
+  BACKUP_KEEP: 30        # 保留最近 30 份（每天一份 ≈ 一个月恢复点）
+```
+
+```bash
+# 首次建目录时改一次属主（容器以 UID 1000 运行，见部署包 0-操作步骤）
+sudo mkdir -p /volume2/psluyong-backup
+sudo chown -R 1000:1000 /volume2/psluyong-backup
+```
+
+- 每份是独立带时间戳的 `.db.gz`（如 `app-20261112-033000-1234abcd.db.gz`），
+  不是覆盖式；恢复点数量由 `BACKUP_KEEP` 决定，按文件时间保留最近 N 份。
+- 每天 03:30 自动一份，落盘前过 `PRAGMA integrity_check`，坏备份不会留在目录里。
+- 验证：`docker exec psluyong-lite python -m server.backup --list` 能看到多份。
+- 图片是 3.1 的增量镜像，和数据库快照互相独立：库回到昨天、图仍是最新全量，
+  不会因为恢复库而丢图。
+
+**这只是"同机备份"，残余风险要说清楚：**
+
+| 场景 | 能否恢复 | 原因 |
+|---|---|---|
+| 误删几条记录 / 库损坏 | 能，回到最近一份快照 | 快照与时间点都在 |
+| 误删整个 `data` 目录 | 数据能（图靠 3.1 镜像） | 快照里只有库，图不在库内 |
+| 误删整个备份目录 | **不能** | 恢复点被一起删掉了 |
+| 整机故障 / 两块盘同时坏 | **不能** | 没有异地副本 |
+| 勒索软件加密整机 | **通常不能** | 挂载中的备份目录同样可被加密 |
+
+要覆盖后三类只能做**异地备份**（另一台 NAS 或云对象存储）。本方案按要求把备份
+留在 NAS 内，**不要在上线材料里说成"已具备容灾"**。以后加异地时，把远端目录
+挂进来复用同一个 `BACKUP_DIR` 同步即可，代码不用改。
+
+#### 3.3 容器日志限流
 
 compose 里已经写好 `logging: max-size 10m / max-file 3`。缺了这段，json-file 驱动
 会无限增长，NAS 系统盘被写满会连带其它容器一起挂，而且没有任何提示。
 
-#### 3.3 运维告警
+#### 3.4 运维告警
 
 以下四类问题原来只写日志（日志一轮转就消失），现在会推到日报群：
 
@@ -125,7 +180,7 @@ compose 里已经写好 `logging: max-size 10m / max-file 3`。缺了这段，js
 | 数据库备份失败 | 夜间任务异常 |
 | 图片镜像失败 | 单张复制失败或目录不可写 |
 | 图片占用超阈值 | 超过 `DISK_ALERT_GB` |
-| 定时日报推送失败 | 配了机器人但推送未成功 |
+| 定时日报推送失败 | 配了推送通道但推送未成功 |
 
 ```bash
 # .env
@@ -135,10 +190,26 @@ ALERT_ON_OPS_FAILURE=1    # 关掉就只记日志
 运维告警与"员工录用失败"是两条独立通道，各自的节流互不影响（运维 5 分钟，
 失败告警按 `ALERT_MIN_INTERVAL_S`）。
 
+**建议再配一条独立 webhook**（飞书/企业微信/钉钉机器人，或任意接收 JSON 的地址）。
+默认告警走日报通道：通道没配、凭证失效、端点变更时，"日报推不出去"
+这件事本身也发不出去，恰好静默。webhook 与日报通道不同源，任一通道成功即算告警送达：
+
+```bash
+# .env
+ALERT_WEBHOOK_URL=https://open.feishu.cn/open-apis/bot/v2/hook/xxxx
+ALERT_WEBHOOK_TYPE=feishu   # generic / feishu / wecom / dingtalk
+```
+
+- 只配 webhook、不接日报通道也可以：告警照常出去（`REPORT_SENDER` 只影响日报/失败告警）。
+- 两条腿都配时会在本地日志分别记录结果；一条失败不影响另一条。
+- `ALERT_WEBHOOK_TYPE=generic` 时按原样 POST JSON（字段：`kind` / `title` / `detail` / `at`）。
+- 网络抖动会重试 2 次（2s / 5s）；4xx 不重试（地址或格式错，重发也一样）。
+- 没配 webhook 且日报通道也没接时，只写 `data/logs/ops-alerts.jsonl`，不报错。
+
 另外建议用 NAS 自带监控或 Uptime Kuma 盯 `http://NAS的IP:8080/health/ready`：
 容器整个挂掉时，服务内部的告警也发不出去。
 
-#### 3.4 必须单进程运行（重要）
+#### 3.5 必须单进程运行（重要）
 
 **这套服务只能开一个进程。** 不要 `docker compose up --scale server=2`，不要在两台
 机器上挂同一个 `data` 目录跑两份，也不要前面挂个多副本的反代让两台各自跑调度器。
@@ -174,6 +245,27 @@ docker ps --filter name=psluyong    # 有没有第二个容器
 > 以后真要多副本：先加锁选主（谁拿到锁谁跑调度器，其余只服务 HTTP），再做。当前
 > 规模（一台 NAS、一个容器）没有这个收益，所以只做检测 + 文档约束。
 
+#### 3.6 回收站保留期清理（含图片）
+
+后台"删除"记录是软删除（进回收站，可一键恢复），数据会一直留在库里。下面这个
+任务负责把**超过保留期**的软删除记录连同原图/缩略图一起真正删掉：
+
+```bash
+# .env
+RETENTION_DAYS=90       # 超过 90 天才清理；0 = 关闭自动清理（只软删除，永不物理删）
+RETENTION_HOUR=3
+RETENTION_MINUTE=50     # 每天 03:50，排在 03:30 备份之后
+```
+
+- 只碰 `is_deleted=1` 且 `deleted_at` 早于截止时间的记录；正常记录、未到期的回收站
+  内容一律不动。`deleted_at` 为空的历史脏数据不猜着删。
+- 图片在数据库提交后逐个删除；单个文件删失败只记日志，不把记录留在库里反复重试。
+- 关掉（`RETENTION_DAYS=0`）后调度器不会注册这个 job，回收站只增不减。
+- 清理量、失败情况会进运维告警（`kind=retention`）。想先看看会删多少，可在
+  测试库上把 `RETENTION_DAYS` 调小跑一次夜间任务，别直接在生产上调到 0 以下。
+- **备份里仍保留清理前的快照**：`BACKUP_KEEP` 份之内的旧数据还能从 `.db.gz` 找回，
+  超过备份保留期就彻底没了。这两个保留期要一起看。
+
 ### 4. 从 Windows 开发机迁移数据（可选）
 
 全新部署跳过本节。如果开发机上已有记录和图片要带到 NAS：
@@ -202,11 +294,98 @@ PY
 
 3. 重启容器，在后台抽查几条记录的缩略图和原图能正常打开。
 
-### 5. 反向代理（可选）
+### 5. 外网访问：经反代 / UGREENlink 接入
 
-用绿联自带反向代理指向 `127.0.0.1:8080`，并加 HTTPS。若启用 HTTPS，
-在 `.env` 里设 `FORCE_HTTPS=1`，否则登录 Cookie 不会带 `Secure` 标记。
-外网访问可用自带的 UGREENlink，不必自己折腾 DDNS。
+> 当前运维口径是**经反代/隧道接入**（绿联 NAS 自带的 UGREENlink 是一类可选实现）。
+> 下面的配置是接入的必要条件，不是可选优化。
+>
+> **未核实项**：UGREENlink 具体用什么链路加密、有没有访问白名单、默认暴露哪些端口，
+> 本仓库没有也无法验证。以下按"需要你到 NAS 侧确认"处理，不要当成已证实的事实。
+
+#### 5.1 应用侧必须改的三项
+
+```bash
+# .env
+TRUST_PROXY=1          # 信任反代传来的 X-Forwarded-For / X-Forwarded-Proto
+TRUST_PROXY_HOPS=1     # 从外到内的代理层数；UGREENlink 直连反代时就是 1
+FORCE_HTTPS=1          # 让登录 Cookie 带 Secure，并下发 HSTS
+```
+
+- **`TRUST_PROXY` 不配的后果**：服务看到的 `remote_addr` 永远是反代的内网地址
+  （`127.0.0.1` / `172.x`），于是登录限流、审计日志里的 IP、失败告警的"谁在提交"
+  全是同一个假地址——有人撞库时限流打在反代上，真实客户端不受限。
+- **代理层数填错的后果**：多填一层，客户端就能用伪造的 `X-Forwarded-For`
+  冒充任意 IP 绕过限流；少填一层，拿到的还是反代地址。只挂一层就填 1。
+- **直连（没有反代）时不要开** `TRUST_PROXY`，否则同网段任何人都能伪造来源 IP。
+- 验证：重启后登录后台 →「审计日志」应显示**员工机器的真实 IP**；再用错误密码
+  连续登录触发限流，确认被拦的是这个 IP，而不是 `127.0.0.1`。
+
+#### 5.2 反代必须配的上传上限
+
+服务端 `MAX_UPLOAD_MB` 默认 64，反代默认上限（nginx 系默认 1MB）会先把请求挡掉，
+客户端只会看到 413，连服务端的"超过大小限制"提示都拿不到。
+
+```nginx
+client_max_body_size 70m;   # 64MB 上限 + multipart 表单开销，留 6MB 余量
+proxy_read_timeout 120s;    # 生成图较大时上传/回执别被 60s 掐断
+proxy_request_buffering off;
+```
+
+改完在反代侧验证一次：传一张 65MB 的图，应收到服务端的 413 JSON
+（而不是反代自己的 413 HTML 页）。
+
+#### 5.3 TLS / HTTPS 前提
+
+- 对外入口必须是 **HTTPS**（UGREENlink 若只提供 HTTP，就先不要在公网启用；
+  账号密码和 API Key 都是明文提交）。
+- 证书、域名、端口映射由 NAS 侧提供；本仓库不生成证书，也不假设证书已验证。
+- 启用 HTTPS 后 `.env` 必须同时设 `FORCE_HTTPS=1`，否则 HSTS 与 Secure Cookie
+  都不会生效。
+- 反向代理应传递 `X-Forwarded-Proto: https`；否则服务端会以为自己在 HTTP 上，
+  某些跳转和 Cookie 判定会退化。
+
+#### 5.4 只暴露必要路径
+
+- 对外只需 `/`（登录与后台页面）、`/api/`（客户端接口）、`/health`（探活）。
+- **不要**把 `/app/data`、备份目录、`/static` 之外的调试路径映射出去；
+  容器只需要暴露 8080 一个端口。
+- 反代层建议只放行上面三类路径，其余返回 404——即使以后新增了内部端点，
+  也不会因为"默认全放行"直接暴露到公网。
+
+#### 5.5 访问控制与最小权限
+
+- 后台只有管理员账号；**员工不应拿到管理员口令**，员工客户端只用 `API_KEY`。
+- 管理员账号一人一个，不要共用；离职当天停用/改密（当前没有后台账号管理页，
+  见 §7 的 `reset-password` 与"建第二个管理员"命令）。
+- UGREENlink 若提供访问白名单/二次验证，优先启用；具体开关位置与行为需要
+  在 NAS 侧确认，本仓库不代为假设。
+
+#### 5.6 到 NAS 侧必须确认的开关（未确认就别开公网）
+
+逐项打勾后再启用外网访问：
+
+- [ ] 链路是 HTTPS，且证书与访问域名匹配（不是"浏览器点继续"那种）
+- [ ] NAS 侧实际暴露的端口范围（只映射反代入口，不要额外映射 8080）
+- [ ] 是否有 IP/地区访问白名单，能否只放行公司出口 IP
+- [ ] 是否强制登录 NAS 账号后才能进入该入口
+- [ ] 外网访问日志在哪看、保留多久（出事要能追）
+
+**若跳过这些直接把 8080 映射到公网**：整套后台（含全部员工记录与图片）就暴露在
+扫描器面前，唯一的门槛是管理员密码和全公司共用的 `API_KEY`；没有 TLS 时两者
+都是明文。这不是"风险略高"，而是等同于把数据库公开。
+
+#### 5.7 出站访问（接入推送通道时才需要）
+
+| | 方向 | 说明 |
+|---|---|---|
+| UGREENlink / 反代 | **入站**：外部访问 NAS | 域名、端口、证书，由 NAS 侧配 |
+| 推送通道 / 告警 webhook | **出站**：NAS 主动访问对方 | 只需容器能出网；若对方有 IP 白名单，填 NAS 的**出口公网 IP** |
+
+- 开了 UGREENlink **不会**改变 NAS 访问外网时的出口 IP。
+- 如果以后把 NAS 的出站流量接进代理/隧道（VPN、公司统一出口），出口 IP 会变；
+  对方有白名单时要同步更新，否则推送会失败。
+- 查出口 IP（精简镜像没有 curl，用 python）：
+  `docker exec psluyong-lite python -c "import urllib.request;print(urllib.request.urlopen('https://ifconfig.me',timeout=10).read().decode())"`
 
 ### 6. 数据库并发（WAL 与网络盘）
 
@@ -278,6 +457,30 @@ npm run tauri:build
 ```
 
 产物在 `client/src-tauri/target/release/bundle/nsis/`，双击安装即可。
+正式发布不靠开发机手工打，走 CI 产物（见 §八）。
+
+### 安装包签名与自动更新（当前兜底方案）
+
+**现状：安装包没有代码签名证书，也没有启用自动更新。** Windows 安装时会弹出
+蓝色 SmartScreen「未知发布者」，这是预期现象，不代表安装包被篡改。
+
+没有证书期间的人工升级 SOP（**兜底，不是推荐方案**）：
+
+1. 从 CI 产物（或发布页）下载带版本号的安装包，核对同一页面给出的 SHA256
+   （安装包名取自 `tauri.conf.json` 的 productName，实际文件名以 CI 产物为准）：
+
+   ```powershell
+   certutil -hashfile "期刊录用助手_<版本>_x64-setup.exe" SHA256
+   ```
+
+2. 让员工先从托盘退出客户端，再运行新安装包覆盖安装。配置在
+   `%APPDATA%\psluyong-lite`，覆盖安装不会丢；`data` 在 NAS 上，不受影响。
+3. 首次启动确认版本号、服务器地址仍在，并生成一张图验证。
+4. 需要回滚时直接装回上一个版本的安装包，不需要卸载。
+
+> 正确方案是采购代码签名证书（EV 证书可免 SmartScreen 警告）并接入 Tauri
+> updater，证书归属与私钥保管方式**尚未确定**，所以代码里没有启用任何自动
+> 更新逻辑。在此之前不要对外声称"安装包已签名/可自动升级"。
 
 ### 员工机器前置条件
 
@@ -339,148 +542,65 @@ npm run tauri:build
 
 ---
 
-## 三、QQ 群日报（官方机器人）
+## 三、日报与推送通道
 
-### 0. 为什么是官方机器人，不是"登录一个 QQ 号"
+日报每天 `DAILY_REPORT_HOUR:MINUTE` 生成，存档在 `data/reports/`，后台
+「每日日报」页可查看、下载、重推。
 
-老版本用 NapCat（第三方协议端，登录一个真实 QQ 号当机器人）。2026-10 整体换成
-QQ 开放平台的官方机器人，原因不是技术偏好：
+本项目**不内置任何推送通道**：没接通道时日报只生成、不外发，仪表盘那一行是
+灰色「未配置推送通道」——这是正常状态，不是故障。
 
-- **授权**：NapCat 的 README 明确禁止未经作者授权的衍生分发，而我们把它打进
-  NAS 安装包＝在分发，这件事没有授权依据；
-- **风险**：真号登录态存在容器里（`./QQ` 目录），WebUI 的 6099 端口是真号的操作台，
-  账号被风控/被封的成本是"一个真 QQ 号"；
-- **能力**：官方通道对群主动消息的额度是**已认证 60 条/分钟、1000 条/天/群**，
-  我们一天十条都不到，完全够用。
+### 1. 需要外发时接入通道
 
-代价是**没有了"群里发指令回日报"**（第 5 节）：官方平台只投递 @机器人 的消息事件，
-做不到"监听全群关键词"，这个功能已随 NapCat 一起删除。
+实现 `bot/notifier.py` 的 `Sender`（`name` / `config_problem` / `send_text`），
+在服务启动时 `notifier.register(你的通道)`，再把 `.env` 的 `REPORT_SENDER`
+填成该通道名。日报与告警代码不用改；通道内部自己处理鉴权和重试。
 
-### 1. 在开放平台创建机器人
+通道失败不会影响日报存档：结果会写进当天的 `status.json`，徽标显示「未推送」并带原因。
 
-1. 浏览器打开 <https://q.qq.com>，手机 QQ 扫码登录 → 选「个人」主体 → 完成实名认证；
-2. 「创建机器人」，填名称/简介（头像可跳过）；
-3. 进「开发设置」→「开发配置」，复制 **AppID** 和 **AppSecret**。
-   ⚠ AppSecret **只显示一次**，丢了只能重置（旧值立刻失效）；
-4. **IP 白名单**：填 NAS 的**出口公网 IP**（在 NAS 上 `curl ifconfig.me` 查）。
-   不填会一直报「该机器人去火星了，稍后再试吧」；
-5. 把机器人**拉进目标群**（个人认证的机器人可以加进你是群主/管理员的群）；
-6. **手机 QQ → 该群 → 右上角设置 → 机器人 → 打开「机器人主动在群聊内发言」**。
-   这个开关不打开，日报永远发不出去（服务端回 `40034102 主动消息失败, 无权限`）。
+### 2. 运维告警走独立 webhook
 
-### 2. 取群的 `group_openid`（不是群号）
-
-官方接口发群消息用的是 `group_openid`——一串只有从**事件**里才能拿到的字符串，
-把群号 `123456789` 填进去只会拿到 `40054002`。
-
-**唯一拿法：跑探针脚本。** 官方机器人迁移后服务端没有任何入站端点（只出站
-推送），在群里 @ 机器人，事件不会出现在服务端日志里——老文档写的"看服务端
-日志"那条路已失效。脚本不在 NAS 镜像里（lean Dockerfile 明确开发探针不进
-镜像），在开发机上跑：
+`ALERT_WEBHOOK_URL` / `ALERT_WEBHOOK_TYPE`（generic / feishu / wecom / dingtalk），
+与日报通道不同源，任一通道成功即算送达：
 
 ```bash
-# 开发机 .env 先填 AppID/Secret；白名单临时加上开发机的出口公网 IP
-# （可以加多条；只许一条就临时替换，拿到 openid 再换回 NAS 的）；
-# 然后在目标群里 @ 一下机器人，脚本收到事件就把 group_openid 打出来
-.venv/Scripts/python.exe scripts/qqbot_spike.py
+ALERT_WEBHOOK_URL=https://open.feishu.cn/open-apis/bot/v2/hook/xxxx
+ALERT_WEBHOOK_TYPE=feishu
 ```
 
-已有 openid 后重跑可跳过监听：`--group-openid XXXX`；只验凭证不发消息：
-`--dry-run`。
+没有通道时告警只落 `data/logs/ops-alerts.jsonl`，不报错。
 
-### 3. 配置 .env
+### 3. 快报与终版
 
-```bash
-QQ_BOT_APPID=<第 1 步的 AppID>
-QQ_BOT_SECRET=<第 1 步的 AppSecret>
-QQ_BOT_GROUP_OPENID=<第 2 步拿到的 openid>
-DAILY_REPORT_HOUR=18
-DAILY_REPORT_MINUTE=0
-ENABLE_SCHEDULER=1
-```
-
-三项缺任何一项都不会报错：日报照常生成存档，只是不推送，仪表盘那一行显示
-灰色「未配置（缺少 XXX）」——"没配"和"配了推失败"在页面是两种颜色，别混。
-
-改完重启容器：
-
-```bash
-docker compose up -d
-```
-
-> 从老版本升级：把 `.env` 里的 `NAPCAT_WEBHOOK` / `NAPCAT_TOKEN` / `REPORT_GROUP_ID`
-> 三行删掉，**并停掉 napcat 容器**——它存着一个真 QQ 的登录态，留着就是风险点。
-
-### 4. 验证与补推
-
-1. 管理员登录后台 →「每日日报」页。每条日报左侧有推送徽标：
-   **已推送**（绿）/ **未推送**（红）/ **已推送·终版**（绿）。
-2. 选中任意一天，点右上角「**重推此日报**」立即补推，徽标实时更新——
-   联调就用这个按钮，不用等 18:00。
-3. 定时任务每天 `DAILY_REPORT_HOUR:MINUTE` 自动生成并推送。
-
-**18:00 的快报和次日的终版是两件事**，别把两条消息当成重复推送：
-
-| 时点 | 内容 | 什么时候发 |
+| 时点 | 内容 | 什么时候生成 |
 |---|---|---|
-| 当天 18:00（`DAILY_REPORT_HOUR`） | 当日快报 | 每天固定发 |
-| 次日 08:30（`REPORT_FINAL_HOUR`） | 昨天**终版**，含 18:00 之后补录的记录 | **只在数据变了时**才发；没变一条消息都没有 |
+| 当天 18:00（`DAILY_REPORT_HOUR`） | 当日快报 | 每天固定生成 |
+| 次日 08:30（`REPORT_FINAL_HOUR`） | 昨天**终版**，含 18:00 之后补录的记录 | **只在数据变了时**才生成 |
 
-终版这一趟顺带兜住"18:00 服务没起来/推送失败"——那种情况定时任务补不回来
-（APScheduler 的重启补跑只对"进程还活着"有效）。巡检还会往前看
-`REPORT_MISS_LOOKBACK_DAYS` 天，发现"该有日报却没推成功"的日子就发一条运维告警
-（列出日期），**不会**自动把旧日报刷进群里；补推走上面第 2 步。
+终版顺带兜住"18:00 服务没起来"的情况（APScheduler 的重启补跑只对"进程还活着"
+有效）。巡检还会往前看 `REPORT_MISS_LOOKBACK_DAYS` 天，发现该有日报却没生成
+成功的日子就发运维告警（列出日期）。
 
 排障对照：
 
 | 现象 | 原因 | 处置 |
 |---|---|---|
-| 群里只有 18:00 那条，没有终版 | 数据没变化（正常） | 不用管 |
-| 第二天中午了，既没终版也没告警 | 容器在 08:30 之前被重启过、或 `ENABLE_SCHEDULER=0` | 看容器日志有无「日报终版巡检」；手动点「重推此日报」 |
-| 收到「有 N 天日报没推送成功」告警 | 那几天推送不通 | 按告警里的日期逐个重推 |
-| 仪表盘日报一行 18:00 后立刻变黄 | 当天该推的还没推成功 | 查第四节排障表 |
+| 仪表盘日报一行是灰点 | 没接推送通道 | 正常；需要外发时按第 1 节接入 |
+| 第二天中午既没终版也没告警 | 容器在 08:30 之前被重启过、或 `ENABLE_SCHEDULER=0` | 看容器日志有无「日报终版巡检」；手动重推 |
+| 收到「有 N 天日报没推送成功」告警 | 那几天通道不通 | 按告警里的日期逐个重推 |
+| 徽标显示「未推送」并带原因 | 通道返回失败 | 按 `status.json` 的 message 排查通道侧 |
 
-### 5. 群内指令：已移除
+### 4. 失败即时告警
 
-老版本支持"群里发「汇总」→ 机器人私聊回当天日报"。官方平台**只投递 @机器人
-的消息事件**，监听全群关键词在架构上做不到，所以这个功能连同 `/api/v1/bot/onebot`
-回调端点、QQ/群白名单、回调密钥一起删除了。
-
-要看报表：后台「每日日报」页可以直接选任意日期查看/重推；或者用系统通知里的
-那几条运维告警。
-
-### 6. 失败即时告警
-
-录用失败**立刻**推到日报群，不等当天日报——失败意味着员工白跑一趟 PS，
-越早止损越好。
+录用失败**立刻**推一次，不等当天日报——失败意味着员工白跑一趟 PS：
 
 ```bash
 ALERT_ON_FAILURE=1       # 1=开 0=关
-ALERT_MIN_INTERVAL_S=5   # 告警最小间隔：PS 故障批量失败不会把群刷爆
+ALERT_MIN_INTERVAL_S=5   # 最小间隔：批量失败不会把通道刷爆
 ```
 
 告警内容：员工/模板/稿件/失败原因/时间。推送失败不影响记录本身
-（记录已落库，只是通知不到，本地 `data/logs/ops-alerts.jsonl` 仍有流水）。
-
-### 7. 失败行为与排障
-
-- **自动重试**：网络抖动 / 5xx 会重试 3 次（间隔 5s / 15s），仍失败则徽标
-  显示「未推送」，并把原因写进当天的 `status.json`。日报正文始终存档不丢。
-  **4xx 和业务错误码不重试**——重发同样失败，只会让人晚 20 秒才知道。
-- **access_token**：2 小时有效，进程内缓存并在过期前 60 秒自动换新；
-  收到 401 会立刻丢缓存重取一次。
-
-错误码对照表（都在 `data/reports/<日期>.status.json` 的 `message` 里）：
-
-| 报错 | 含义 | 处置 |
-|---|---|---|
-| `40034102 主动消息失败, 无权限` | 群里没开「机器人主动在群聊内发言」 | 手机 QQ 群设置 → 机器人 → 打开该开关 |
-| `40013` / HTTP 401 | AppID/AppSecret 错或已重置 | 到 q.qq.com 重新复制，改 `.env` 后重启 |
-| `40054002` / HTTP 404 | `QQ_BOT_GROUP_OPENID` 填成了群号或已失效 | 按第 2 节重新取 openid |
-| `11244` / HTTP 429 | 触发频率限制（60 条/分钟、1000 条/天/群） | 等一分钟；超了通常是有人在刷「重推」 |
-| 「该机器人去火星了」 | 出口 IP 不在白名单 | q.qq.com 后台补 IP 白名单 |
-| 「连不上」/超时 | NAS 出不了网或 DNS 有问题 | 容器内 `curl -I https://api.bot.qq.com` |
-| 完全没配机器人 | 三项没填齐 | 正常的「只生成不推送」，仪表盘灰点 |
+（记录已落库，本地 `data/logs/ops-alerts.jsonl` 仍有流水）。
 
 ## 四、上线检查清单
 
@@ -523,11 +643,8 @@ ALERT_MIN_INTERVAL_S=5   # 告警最小间隔：PS 故障批量失败不会把�
 - [ ] 后台「操作日志」页能看到本次登录记录
 - [ ] `ENABLE_SCHEDULER=1`，且「每日日报」页能看到当天日报
 - [ ] **只有一个容器在跑**：`docker ps --filter name=psluyong` 只有一行，且启动日志里
-      没有「检测到另一份服务在运行」（多副本会重复推日报，见 §3.4）
-- [ ] 机器人已创建，`QQ_BOT_APPID` / `QQ_BOT_SECRET` / `QQ_BOT_GROUP_OPENID` 三项已填
-- [ ] 群设置里已打开「机器人主动在群聊内发言」（否则 40034102）
-- [ ] 开放平台 IP 白名单已填 NAS 的出口公网 IP（否则「该机器人去火星了」）
-- [ ] 后台点「重推此日报」，QQ 群收到且徽标变「已推送」
+      没有「检测到另一份服务在运行」（多副本会重复生成日报，见 §3.5）
+- [ ] 没有接入推送通道时，仪表盘日报一行是灰色「未配置」（正常状态，不是故障）
 - [ ] 上线前已记录本次镜像 tag：`docker images psluyong-lite`（回滚要用，见第五节）
 - [ ] **每月一次恢复演练**：`docker exec psluyong-lite python -m server.backup --restore <最近一份备份文件> --rehearse` 输出「彩排通过」且打印各表行数——只校验不落盘，练的是"备份真的能恢复"（步骤见第五节 5.3）
 - [ ] **员工手册已发到每个人手上**（[员工手册.md](员工手册.md)），并确认他们知道「设置 → 高级 → 导出诊断包」在哪
@@ -573,10 +690,13 @@ sidecar 会打一个 zip 存到 `%APPDATA%\psluyong-lite\diagnostics\` 并打开
 两份 compose（根 `docker-compose.yml`、`deploy/nas/docker-compose.yml`）的镜像名统一为参数化写法：
 
 ```yaml
-image: psluyong-lite:${PSLUYONG_IMAGE_TAG:-latest}
+image: ${PSLUYONG_IMAGE:-psluyong-lite}:${PSLUYONG_IMAGE_TAG:-latest}
 ```
 
-- **构建时**用 git 短 SHA 作 tag（一个 tag 对应一个可复现的提交）：
+> **推荐用 §八 的 CI 产物**：`PSLUYONG_IMAGE=ghcr.io/<owner>/psluyong-lite`，
+> tag 是版本号或 `sha-<短SHA>`，NAS 只 pull 不 build。下面两种是开发机/离线时的做法。
+
+- **本地构建时**用 git 短 SHA 作 tag（一个 tag 对应一个可复现的提交）：
 
 ```bash
 PSLUYONG_IMAGE_TAG=$(git rev-parse --short HEAD) docker compose up -d --build
@@ -662,10 +782,10 @@ docker compose restart server
 | pip 源 | 官方 pypi.org | 仅清华源（国内实测 pypi 仅 13.8 kB/s，SQLAlchemy 直接超时） | 功能性差异，保留 |
 | apt 依赖 | 装 `curl` + libjpeg/zlib/tzdata | 不跑 apt（Pillow manylinux wheel 自带 libjpeg/zlib，tzdata 由 pip 包提供） | 功能性差异，保留 |
 | healthcheck 探针 | `curl -fsS /health/ready` | `python -c urllib`（精简镜像里没有 curl） | 功能性差异，与上一行绑定，保留 |
-| 运行身份 | `USER appuser`（1000），最小权限 | `user: "0:0"` + 启动时 `chmod -R 777 /app/data` | **功能性差异保留**——NAS 挂载目录属主不一定是 1000，root+777 是挂载属主权宜。**风险**：容器内任何进程可改写全部数据，文件权限形同虚设。**改进路径**：NAS 文件管理把 `data` 目录属主改为 1000:1000 后，删掉 NAS compose 的 `user:` 与 `command:` 两行即回到最小权限 |
+| 运行身份 | `USER appuser`（1000），最小权限 | `USER appuser`（1000），**已收敛**：原 `user: "0:0"` + 启动 `chmod -R 777` 已删除 | **已修复**。两份都按 UID 1000 运行；bind mount 目录需在首次部署时 `chown -R 1000:1000 data`（一次性，compose 注释里写了命令）。代价是 NAS 图形界面部署也要先改属主，见第 1 节 |
 | 数据卷 | `./server/data:/app/data` | `./data:/app/data` | 功能性差异保留（zip 根目录即项目目录，目录结构不同） |
 | ENABLE_SCHEDULER | `${ENABLE_SCHEDULER:-1}`（environment 显式声明） | 原先缺失 → **已补齐同款一行** | **真漂移已修复**。核实结论：`Config.ENABLE_SCHEDULER` 缺省为 1、打包出的 `.env` 也带 `ENABLE_SCHEDULER=1`，所以此前 NAS 日报并不会不跑——但缺键只是巧合兜底，两份 compose 必须同款显式声明，改默认值时才不会只影响一边 |
-| extra_hosts | 无 | 无 | **已收敛**：NapCat 桥接删除后两边都不再需要访问宿主机 |
+| extra_hosts | 无 | 无 | **已收敛** |
 | 镜像 tag | `psluyong-lite:${PSLUYONG_IMAGE_TAG:-latest}` | 同左 | **已收敛为同款**（原两处写死 `latest`，即 B7） |
 | 日志限流 / 资源限制 | json-file 10m×3 / 2 核 1G | 同左 | 一致，无漂移 |
 
@@ -681,7 +801,22 @@ docker compose restart server
 | `SECRET_KEY` | 登录 session 签名 | 全员重新登录，无其它影响。最先换这个 |
 | `API_KEY` | 员工客户端提交记录 | **每台员工机的客户端配置都要同步改**，否则提交 401 |
 | `ADMIN_PASSWORD` | 主管后台登录 | 见下方「注意」：改 `.env` 不会改已有管理员密码，必须走 `reset-password` |
-| `QQ_BOT_SECRET` | 官方机器人鉴权（唯一出口） | **不能本地生成**：去 q.qq.com 后台重置 AppSecret，粘回 `.env` 再重启。旧值立刻失效 |
+| 第三方推送凭证（如有） | 接入的推送通道鉴权 | **不能本地生成**：去对方平台后台重置，粘回配置再重启。旧值立刻失效 |
+
+### 单 Key 信任模型（已决策，不是缺陷）
+
+员工端**全公司共用一个 `API_KEY`**，服务端不建员工表、不区分逐人身份；员工名由
+客户端自己填。这是有意接受的**内网信任模型**，后果必须写清楚：
+
+- **谁拿到 Key 就能读全员记录**：客户端接口可拉取所有员工的记录与图片
+  （按员工名筛选只是查询条件，不是权限）。Key 只发给在岗员工，不要贴群公告、
+  不要写进共享文档。
+- **离职流程**：离职当天 ① 轮换 `API_KEY`；② 逐台在岗员工机更新 Key。没更新的
+  机器会持续 401 并堆在离线队列，补传仍失败。
+- **不能当作用户级审计**：审计日志里的 IP 只能证明"这台机器提交了"，不能证明
+  "是谁"。需要逐人核对时，只能靠员工名 + 机器名 + 时间人工对。
+- **前提是网络边界**：这层模型成立的前提是"只有被允许的人能连到服务"。一旦把
+  端口直接映射公网，Key 就成了唯一门槛（见 §5.6），必须按 §5 做反代与访问控制。
 
 生成新值（任意 Python 3 环境）：
 
@@ -705,7 +840,7 @@ python scripts/rotate_secrets.py --dry-run
 python scripts/rotate_secrets.py --backup-dir D:/psluyong-env-backups
 
 # NAS 上（容器内跑，然后重启让 server 进程重新读 .env）
-docker compose exec web python scripts/rotate_secrets.py --yes --backup-dir /tmp/env-backups
+docker compose exec server python scripts/rotate_secrets.py --yes --backup-dir /tmp/env-backups
 docker compose up -d
 ```
 
@@ -716,8 +851,8 @@ python scripts/rotate_secrets.py --keys SECRET_KEY,ADMIN_PASSWORD
 ```
 
 跑完按屏幕最后那段清单去改员工客户端即可。**脚本不会替你重启服务、也不会替你
-改客户端的配置**——这两件仍然要人手做。`QQ_BOT_SECRET` 不在脚本管辖范围内
-（见上表：它只能去平台重置）。
+改客户端的配置**——这两件仍然要人手做。第三方推送凭证不在脚本管辖范围内
+（见上表：只能去对方平台重置）。
 
 ### 手工换法（脚本不可用时）
 
@@ -733,14 +868,34 @@ cp .env /volume1/备份/.env.bak.$(date +%Y%m%d)
 docker compose up -d
 
 # 4. 管理员密码必须单独重置（init_seed 只在「查无此用户」时建号）
-docker compose exec web flask reset-password --username admin --password '<新密码>'
+#    镜像里已设 FLASK_APP=server.wsgi:app，容器内不用再写 --app
+docker compose exec server flask reset-password --username admin --password '<新密码>'
 
-# 5. 验证
-curl -fsS http://127.0.0.1:8000/health/ready
+# 5. 验证（宿主机映射端口默认 8080）
+curl -fsS http://127.0.0.1:8080/health/ready
 ```
 
 > **注意**：`server/app/models.py::init_seed` 只在管理员不存在时写密码，所以**只改 `.env`
 > 里的 `ADMIN_PASSWORD` 对已部署的库无效**，登录仍是旧密码——第 4 步不能省。
+
+### 账号管理（可用命令）
+
+账号体系是「管理员 + 只读」两种角色，没有后台账号管理页面。命令必须能找到 app，
+两种跑法：
+
+```bash
+# A. NAS 容器内（镜像已内置 FLASK_APP，直接写命令）
+docker compose exec server flask create-user --username ops --password '<强密码>' --role admin
+docker compose exec server flask reset-password --username ops --password '<新密码>'
+
+# B. 开发机 / 没配 FLASK_APP 的环境（必须显式 --app，否则报 "Could not locate a Flask application"）
+.venv\Scripts\python.exe -m flask --app server.wsgi:app create-user \
+    --username ops --password '<强密码>' --role admin
+```
+
+- `--role admin` 才能进后台；默认 `viewer` 只能看，用于给第二个人开账号。
+- 用户名重复会提示「用户 xxx 已存在」，不会覆盖密码——改密码用 `reset-password`。
+- 建完用新账号登录一次后台确认权限，别等到出事才发现建的是 viewer。
 
 ### 员工客户端换法
 
@@ -755,3 +910,43 @@ curl -fsS http://127.0.0.1:8000/health/ready
    轮换后可向 GitHub Support 提工单请求清理缓存对象；**把仓库转 Private 是最快的止血**。
 2. 泄露过的值一律当「已公开」，任何环境都不再复用。
 3. 查审计日志有无异常登录：后台「审计日志」页，或 `app.db` 的 `audit_log` 表。
+
+---
+
+## 八、CI 产物化（镜像与安装包）
+
+`.github/workflows/release.yml` 在推 `v*` tag（或手动触发）时产出两件东西，
+NAS 上不再 `--build`：
+
+1. **服务端镜像**：`ghcr.io/<owner>/psluyong-lite:<版本>` 与 `:sha-<短SHA>`。
+   只推不可变 tag，**不推 `latest`**，避免 NAS 上的版本悄悄漂移。
+2. **Windows 安装包**：工件 `windows-installer-<版本>`，NSIS exe。
+
+### 8.1 NAS 使用流水线镜像（推荐）
+
+```bash
+# .env
+PSLUYONG_IMAGE=ghcr.io/<owner>/psluyong-lite
+PSLUYONG_IMAGE_TAG=1.2.0
+```
+
+```bash
+docker login ghcr.io -u <GitHub用户名>   # 包为私有才需要；密码用 PAT（read:packages）
+docker compose pull
+docker compose up -d
+```
+
+- 首次 `docker login` 的凭据存在 `~/.docker/config.json`，之后 pull 不用再登。
+- NAS 不能直连 GHCR 时：在能上网的机器 `docker pull` 后
+  `docker save | gzip > psluyong.tar.gz`，拷到 NAS `docker load < psluyong.tar.gz`，
+  `PSLUYONG_IMAGE_TAG` 指同一个 tag。
+- **NAS 上不要 `docker compose up --build`**：构建要 2G+ 内存和几分钟，还会把
+  编译期依赖和失败风险带到生产机；`--build` 只留给开发机。
+
+### 8.2 安装包
+
+仓库 → Actions → `release` 运行 → 页面底部 Artifacts 下载
+`windows-installer-<版本>`，解压得到 exe，按「安装包签名与自动更新」的 SOP 分发。
+
+- `tauri.conf.json` 的 `version` 目前手工维护，发版前记得改；工件名以 tag 为准。
+- 未签名是已知缺口（见第二节），CI 不假装已签名。

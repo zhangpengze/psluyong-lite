@@ -1,17 +1,20 @@
 # 绿联 NAS / 任意 Docker 主机部署
 #
 #   cp .env.example .env   # 填好密钥
-#   docker compose up -d --build
+#   docker compose up -d --build        # 本机构建（开发/离线）
+#   docker compose pull && docker compose up -d   # 用流水线产物（推荐）
 #
 # 图片与数据库都在 ./server/data，备份这个目录即可。
 
 services:
   server:
     build: .
-    # 版本化 tag：构建时带 PSLUYONG_IMAGE_TAG=$(git rev-parse --short HEAD) 即按
-    # 提交号落 tag，回滚时指定旧 tag 重启即可；不设则退化为 latest（兼容旧部署）。
-    # 打 tag 规范与回退命令见 docs/DEPLOY.md 第五节「回滚」。
-    image: psluyong-lite:${PSLUYONG_IMAGE_TAG:-latest}
+    # 流水线产出的镜像直接指定仓库地址：
+    #   PSLUYONG_IMAGE=ghcr.io/<owner>/psluyong-lite
+    #   PSLUYONG_IMAGE_TAG=v1.2.3（或 sha-abc1234）
+    # 不设 PSLUYONG_IMAGE 时用本地 tag psluyong-lite:${PSLUYONG_IMAGE_TAG:-latest}，
+    # 与旧部署兼容。打 tag 规范与回退命令见 docs/DEPLOY.md 第五节「回滚」。
+    image: ${PSLUYONG_IMAGE:-psluyong-lite}:${PSLUYONG_IMAGE_TAG:-latest}
     container_name: psluyong-lite
     restart: unless-stopped
     ports:
@@ -25,11 +28,15 @@ services:
       # 成品图镜像目录（容器内路径）：把 NAS 上的另一块盘/共享目录挂到 /app/mirror，
       # 这里填 /app/mirror。留空 = 不镜像（盘坏即丢图，启动日志会 warning）。
       IMAGES_MIRROR_DIR: ${IMAGES_MIRROR_DIR:-}
+      # 数据库快照目录：建议指向第二块盘（见 DEPLOY.md §3.2）
+      BACKUP_DIR: ${BACKUP_DIR:-/app/data/backups}
     volumes:
       # NAS 共享文件夹挂到这里，重装容器不丢数据
       - ./server/data:/app/data
       # 图片镜像目标：宿主机第二块盘 / 另一台 NAS 的挂载点
       # - /volume2/backup/psluyong-images:/app/mirror
+      # 数据库快照目标：另一块盘，配合 BACKUP_DIR=/app/backup
+      # - /volume2/psluyong-backup:/app/backup
     # 容器日志必须限流：json-file 默认无限增长，NAS 系统盘写满会连带
     # 其它容器一起挂，而且没有任何提示。
     logging:
@@ -45,7 +52,7 @@ services:
       start_period: 15s
     deploy:
       # ⚠ 只能跑 1 份（两份 compose 同款）：日报「今天推过没有」是读—发—写三步、
-      #   中间无锁，两个副本会各推一遍。见 docs/DEPLOY.md §3.4。
+      #   中间无锁，两个副本会各推一遍。见 docs/DEPLOY.md §3.5。
       resources:
         limits:
           cpus: "2"

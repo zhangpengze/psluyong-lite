@@ -20,6 +20,7 @@ from ..config import Config
 from ..db import db
 from ..models import STATUS_FAILED, Record
 from ..status import system_status
+from ..timeutil import business_today
 
 # 伙伴活跃度口径：按"今天 - 最近一次调用"的天数分档
 ACTIVE_MAX_DAYS = 7
@@ -60,7 +61,7 @@ def _activity_status(last_active: date | None, today: date) -> str:
 
 
 def build_overview(start: date, end: date, label: str, preset: str) -> dict:
-    today = date.today()
+    today = business_today()
     total, failed = _totals(start, end)
 
     # 环比参照：长度相同、紧邻的前一个区间

@@ -115,6 +115,15 @@ def _flush_locked(client, queue) -> dict:
                     break
                 continue
 
+            if e.status == 413:
+                # 413 是永久失败：同一个文件重试多少次都传不上去。
+                # 留在队列里会让每一轮都从这里 break，后面的记录永远补不了。
+                reason = f"HTTP 413: {e.message}"
+                queue.to_dead(path, item, reason)
+                lost += 1
+                logger.error("补传转入死信（文件超限）: %s -> %s", path.name, reason)
+                continue
+
             if e.status in DISCARD_STATUS:
                 logger.info("补传丢弃（这条数据服务端不接受）: %s -> %s", path.name, e.message)
                 queue.remove(path, item)

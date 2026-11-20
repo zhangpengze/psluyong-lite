@@ -19,8 +19,7 @@ from flask import (
     session,
     url_for,
 )
-
-from ..audit import ACTION_LABELS, log_action
+from ..audit import ACTION_LABELS, log_action
 from ..auth import (
     current_user,
     csrf_protect,
@@ -34,6 +33,7 @@ from ..panels import overview_html
 from ..ratelimit import hit as rate_hit
 from ..ratelimit import reset as rate_reset
 from ..services import audit_service, auth_admin, records_read, records_service, report_read
+from ..timeutil import business_today
 
 bp = Blueprint("web", __name__)
 logger = logging.getLogger(__name__)
@@ -157,7 +157,7 @@ def records():
     筛选关键词的 LIKE 转义、页码夹取等规则只在 services 有一份实现，
     后台页面与 /api/v1/records 不会再各写一遍然后漂移。
     """
-    today = date.today()
+    today = business_today()
     start, end = records_service.resolve_range(request.args.get("start"), request.args.get("end"))
     employee = request.args.get("employee", "")
     partner = request.args.get("partner", "")
@@ -224,8 +224,12 @@ def reports():
     """展示最近生成的日报（bot 写入 report 目录）。取数与路径校验在 report_read。"""
     files = report_read.list_reports()
     statuses = report_read.load_statuses(files)
-    selected, content = report_read.resolve_content(request.args.get("file", ""), files)
+    requested = (request.args.get("file") or "").strip()
+    selected, content = report_read.resolve_content(requested, files)
     selected_date = report_read.parse_report_date(selected)
+    # 点名要看某份日报却读不到正文 → 多半已被清理；页面据此给"另选一份"的提示，
+    # 而不是继续引导去配置定时任务（那是"从没生成过"才该看到的话）
+    file_missing = bool(requested) and not content
 
     return render_template(
         "reports.html",
@@ -233,6 +237,7 @@ def reports():
         selected=selected,
         selected_date=selected_date,
         content=content,
+        file_missing=file_missing,
         statuses=statuses,
         report_schedule="%02d:%02d" % (Config.DAILY_REPORT_HOUR, Config.DAILY_REPORT_MINUTE),
         final_schedule="%02d:%02d" % (Config.REPORT_FINAL_HOUR, Config.REPORT_FINAL_MINUTE),

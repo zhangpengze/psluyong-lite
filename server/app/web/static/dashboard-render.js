@@ -26,6 +26,7 @@
   };
   var recordsLink = document.getElementById('all-records-link');
   var exportLink = document.getElementById('export-overview');
+  var headRange = document.getElementById('head-range');
   var updatedAt = document.getElementById('last-updated');
 
   var expanded = {};  // 展开中的伙伴名 -> true（轮询重渲染后要恢复）
@@ -44,6 +45,7 @@
     if (boxes.note) boxes.note.innerHTML = data.html.note;
     if (boxes.status) boxes.status.innerHTML = data.html.status;
 
+    if (headRange) headRange.textContent = data.range.label;
     if (updatedAt) {
       updatedAt.textContent = '最后更新于 ' + data.updated_at;
       updatedAt.classList.add('just');
@@ -70,6 +72,12 @@
     return null;
   }
 
+  function setPartnerExpanded(row, open) {
+    // 展开状态放在首列的按钮上：<tr> 不是可聚焦控件，aria-expanded 不该挂在它身上
+    var btn = row.querySelector('[data-toggle-partner]');
+    if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+
   function expandRow(row) {
     var name = row.dataset.name;
     if (row.nextElementSibling && row.nextElementSibling.classList.contains('detail-row')) return;
@@ -79,7 +87,7 @@
     tpl.innerHTML = html;
     row.after(tpl.content.firstChild);
     row.classList.add('open');
-    row.setAttribute('aria-expanded', 'true');
+    setPartnerExpanded(row, true);
     expanded[name] = true;
   }
 
@@ -87,7 +95,7 @@
     var next = row.nextElementSibling;
     if (next && next.classList.contains('detail-row')) next.remove();
     row.classList.remove('open');
-    row.setAttribute('aria-expanded', 'false');
+    setPartnerExpanded(row, false);
     delete expanded[row.dataset.name];
   }
 

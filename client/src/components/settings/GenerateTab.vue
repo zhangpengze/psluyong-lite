@@ -23,7 +23,7 @@ const filenameSample = computed(
 <template>
   <div class="field">
     <label>JPG 质量（1-12）</label>
-    <div class="range-row">
+    <div class="slider-row">
       <input v-model.number="form.jpg_quality" type="range" min="1" max="12" step="1" />
       <span class="range-val">{{ form.jpg_quality }}</span>
     </div>

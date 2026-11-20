@@ -70,7 +70,7 @@
 <div class="card">
   {% if rows %}
     <div class="table-wrap">
-      <table>
+      <table class="records-table">
         <caption class="sr-only">录用记录列表，点击任意一行展开完整详情</caption>
         <thead>
           <tr>
@@ -82,8 +82,8 @@
         </thead>
         <tbody>
         {% for r in rows %}
-          <tr class="row-click" data-id="{{ r.id }}" tabindex="0" aria-expanded="false"
-              title="点击或按回车查看完整详情">
+          <tr class="row-click" data-id="{{ r.id }}"
+              title="点击查看完整详情">
             <td>
               {% if r.thumb_path %}
                 <img class="thumb" loading="lazy" decoding="async" width="46" height="46"
@@ -115,6 +115,13 @@
               {% if r.error_message %}<div class="clip err-inline" title="{{ r.error_message }}">{{ r.error_message }}</div>{% endif %}
             </td>
             <td>
+              <button class="row-toggle" type="button" data-toggle-detail
+                      aria-expanded="false" aria-controls="detail-{{ r.id }}"
+                      aria-label="展开 {{ r.employee_name }} 的这条记录详情"
+                      data-expand-label="展开 {{ r.employee_name }} 的这条记录详情"
+                      data-collapse-label="收起 {{ r.employee_name }} 的这条记录详情">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
               {% if me and me.is_admin %}
                 <button class="btn ghost sm" type="button" data-delete="{{ r.id }}"
                         aria-label="删除 {{ r.employee_name }} 的这条记录">删除</button>
@@ -190,6 +197,12 @@
     </table>
   </div>
 </details>
+{% elif deleted_total %}
+  {# 当前区间没有软删除记录，但库里确实有：不能让人以为回收站是空的 #}
+  <div class="gone-hint">
+    回收站里还有 {{ deleted_total }} 条已删除记录，只是不在 {{ start }} ~ {{ end }} 这个区间。
+    <a href="{{ url_for('web.records', start='2000-01-01', end=today) }}">切到「全部」区间查看并恢复</a>
+  </div>
 {% endif %}
 
 </div>

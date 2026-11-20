@@ -46,11 +46,23 @@
   /* ---------- 遮罩层（灯箱 / 弹窗共用）---------- */
   var lastFocused = null;
 
+  /* 遮罩打开时把页面主体设为 inert：Tab 与读屏都进不到背景内容；
+     遮罩本身在 .shell 之外，不受影响 */
+  function setBackgroundInert(on) {
+    ['.shell', '.skip-link'].forEach(function (sel) {
+      var el = document.querySelector(sel);
+      if (!el) return;
+      if (on) el.setAttribute('inert', '');
+      else el.removeAttribute('inert');
+    });
+  }
+
   function openOverlay(el) {
     if (!el) return;
     lastFocused = document.activeElement;
     el.classList.add('open');
     el.setAttribute('aria-hidden', 'false');
+    setBackgroundInert(true);
     document.body.style.overflow = 'hidden';
     var target = el.querySelector('[data-autofocus]') || el.querySelector('button, [href], input');
     if (target) target.focus();
@@ -60,6 +72,7 @@
     if (!el) return;
     el.classList.remove('open');
     el.setAttribute('aria-hidden', 'true');
+    setBackgroundInert(false);
     document.body.style.overflow = '';
     if (lastFocused && lastFocused.focus) lastFocused.focus();
     lastFocused = null;
@@ -216,12 +229,14 @@
     }
   });
 
-  // 焦点别跑出弹窗：简单的 Tab 首尾循环，够满足键盘可用
+  // 焦点别跑出遮罩：弹窗与灯箱都做 Tab 首尾循环，够满足键盘可用
   document.addEventListener('keydown', function (e) {
     if (e.key !== 'Tab') return;
-    var modal = document.querySelector('.modal.open .modal-card');
-    if (!modal) return;
-    var nodes = modal.querySelectorAll('button, [href], input, select, textarea');
+    var box = document.querySelector('.modal.open') || document.querySelector('.lightbox.open');
+    if (!box) return;
+    var scope = box.classList.contains('modal') ? box.querySelector('.modal-card') : box;
+    if (!scope) return;
+    var nodes = scope.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
     if (!nodes.length) return;
     var first = nodes[0];
     var last = nodes[nodes.length - 1];
@@ -234,9 +249,51 @@
     }
   });
 
+  /* ---------- 宽表横向滚动提示 ----------
+     只在内容真的溢出时给容器加 has-left / has-right，
+     边缘内阴影由 CSS 画；滚到哪头就收起哪头，不误导。 */
+  function syncTableHints() {
+    var wraps = document.querySelectorAll('.table-wrap');
+    for (var i = 0; i < wraps.length; i++) {
+      var w = wraps[i];
+      // 用表格实际布局宽度判断，而不是容器的 scrollWidth：table 的 scrollWidth
+      // 会把各列 min-content 也算进去，明明放得下也会多报十几像素，
+      // 结果就是不该出现提示的地方出现提示、还能空滚一小段。
+      var table = w.querySelector('table');
+      var contentW = table ? table.offsetWidth : w.scrollWidth;
+      var over = contentW - w.clientWidth > 2;
+      w.classList.toggle('is-scrollable', over);
+      w.classList.toggle('has-left', over && w.scrollLeft > 1);
+      w.classList.toggle('has-right', over && w.scrollLeft + w.clientWidth < contentW - 2);
+    }
+  }
+  window.syncTableHints = syncTableHints;
+
+  var hintTick = false;
+  function scheduleTableHints() {
+    if (hintTick) return;
+    hintTick = true;
+    requestAnimationFrame(function () { hintTick = false; syncTableHints(); });
+  }
+
+  // 捕获阶段接住所有滚动容器（表格自己滚的时候也算）
+  document.addEventListener('scroll', scheduleTableHints, true);
+  window.addEventListener('resize', scheduleTableHints);
+  // 表格内容会被轮询/详情展开替换，DOM 变了也要重算
+  if (window.MutationObserver) {
+    new MutationObserver(scheduleTableHints).observe(document.documentElement, {
+      childList: true,
+      subtree: true
+    });
+  }
+
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', syncThemeButton);
+    document.addEventListener('DOMContentLoaded', function () {
+      syncThemeButton();
+      syncTableHints();
+    });
   } else {
     syncThemeButton();
+    syncTableHints();
   }
 })();

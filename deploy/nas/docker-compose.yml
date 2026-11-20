@@ -1,8 +1,7 @@
-# 绿联 NAS（UGOS Pro）/ 任意 Docker 主机部署 —— 服务端 + 日报推送
+# 绿联 NAS（UGOS Pro）/ 任意 Docker 主机部署 —— 服务端 + 日报
 #
-# 日报走官方 QQ 机器人（https://api.bot.qq.com），只需要容器能出网访问 443，
-# 不再需要连宿主机上的任何服务——老版本的 NapCat 桥接（host.docker.internal:13000）
-# 已随真号登录方案一起删除，extra_hosts 也就不再需要了。
+# 服务端不内置任何出站推送通道，只需容器能出网访问 443（如需接 webhook 告警）。
+# 老版本的 NapCat 桥接（host.docker.internal:13000）已删除，extra_hosts 也就不再需要了。
 #
 # 数据全部在 ./data（数据库 / 成品图 / 日报 / 备份），备份这个目录即可。
 #
@@ -14,15 +13,16 @@
 services:
   server:
     build: .
-    # 版本化 tag：与根 compose 同款，构建时 PSLUYONG_IMAGE_TAG=$(git rev-parse
-    # --short HEAD)，回滚指定旧 tag；不设则 latest。见 docs/DEPLOY.md 第五节。
-    image: psluyong-lite:${PSLUYONG_IMAGE_TAG:-latest}
+    # 与根 compose 同款：默认用本地 tag；指定 PSLUYONG_IMAGE 可直接跑流水线产出的
+    # 镜像（如 ghcr.io/<owner>/psluyong-lite），NAS 上就不必再 build。
+    # 版本 = tag 或 sha-<短SHA>，回滚指定旧版本。见 docs/DEPLOY.md 第五、八节。
+    image: ${PSLUYONG_IMAGE:-psluyong-lite}:${PSLUYONG_IMAGE_TAG:-latest}
     container_name: psluyong-lite
-    # NAS 上挂载目录的属主通常不是 1000，容器内 appuser 会写不进去
-    # （报 PermissionError: /app/data/images）。用 root 运行避开这个问题。
-    user: "0:0"
-    # 启动前先把挂载进来的 data 目录权限放开，避免不同 NAS 的属主/ACL 差异
-    command: sh -lc "mkdir -p /app/data && chmod -R 777 /app/data 2>/dev/null || true; exec python -m server.run"
+    # 镜像内以 appuser（UID/GID 1000）运行，这里不要覆盖 user。
+    # 首次部署前在 NAS 上做一次属主修正（之后不要再 chmod）：
+    #   sudo chown -R 1000:1000 /volume1/docker/psluyong-lite/data
+    # 不要用 chmod -R 777：等于让容器里任何进程都能改数据，还会打乱 NAS 的 ACL。
+    # 全新空目录通常可直接跳过；容器日志里出现 PermissionError 再执行上面那条。
     restart: unless-stopped
     ports:
       - "${SERVER_PORT:-8080}:8080"
@@ -38,10 +38,14 @@ services:
       # 成品图镜像目录（容器内路径）。把 NAS 第二块盘/另一台共享目录挂到
       # /app/mirror，这里就填 /app/mirror；留空 = 不镜像（盘坏即丢图）。
       IMAGES_MIRROR_DIR: ${IMAGES_MIRROR_DIR:-}
+      # 数据库快照目录：建议指向第二块盘（DEPLOY.md §3.2）
+      BACKUP_DIR: ${BACKUP_DIR:-/app/data/backups}
     volumes:
       - ./data:/app/data
       # 图片镜像目标（可选，配了 IMAGES_MIRROR_DIR=/app/mirror 才需要）
       # - /volume2/backup/psluyong-images:/app/mirror
+      # 数据库快照目标（可选，配了 BACKUP_DIR=/app/backup 才需要）
+      # - /volume2/psluyong-backup:/app/backup
     # 容器日志限流：默认 json-file 无限增长会吃满 NAS 系统盘
     logging:
       driver: json-file
@@ -58,7 +62,7 @@ services:
     deploy:
       # ⚠ 只能跑 1 份：日报的「今天推过没有」是读标记—发消息—写标记三步、中间无锁，
       #   两个副本同时到 18:00 会各推一遍一模一样的日报（夜间备份/图片镜像同理）。
-      #   不要加 replicas，也不要 --scale。真要扩副本先做锁选主，见 docs/DEPLOY.md §3.4；
+      #   不要加 replicas，也不要 --scale。真要扩副本先做锁选主，见 docs/DEPLOY.md §3.5；
       #   启动时会检测多副本并在日志/仪表盘上报警（只报警，不拦启动）。
       resources:
         limits:

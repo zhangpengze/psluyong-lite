@@ -9,6 +9,7 @@ from flask import Blueprint, current_app, jsonify, request
 
 from ..audit import log_action
 from ..auth import admin_required, api_or_session, csrf_protect
+from ..timeutil import business_today
 
 bp = Blueprint("reports_api", __name__, url_prefix="/api/v1/reports")
 logger = logging.getLogger(__name__)
@@ -16,11 +17,11 @@ logger = logging.getLogger(__name__)
 
 def _parse_day(value: str | None) -> date:
     if not value:
-        return date.today()
+        return business_today()
     try:
         return datetime.strptime(value, "%Y-%m-%d").date()
     except ValueError:
-        return date.today()
+        return business_today()
 
 
 @bp.get("/preview")

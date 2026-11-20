@@ -20,8 +20,7 @@ cp .env.example .env    （文件管理里复制并重命名即可，注意别�
 必填三项：SECRET_KEY / API_KEY / ADMIN_PASSWORD
     python -c "import secrets;print(secrets.token_urlsafe(48))"   # 生成 SECRET_KEY
     python -c "import secrets;print(secrets.token_urlsafe(32))"   # 生成 API_KEY
-要接日报推送再填：QQ_BOT_APPID / QQ_BOT_SECRET / QQ_BOT_GROUP_OPENID
-    （QQ_BOT_GROUP_OPENID 是群的 openid，**不是群号**，见 docs/DEPLOY.md 第三节）
+日报默认只生成存档、不外发；需要外发时另接推送通道（见 .env.example「日报推送」）。
 不建 .env 就启动会报「env file .env not found」或「环境变量 SECRET_KEY 未设置」——
 这是预期行为，先把 .env 建好。
 
@@ -57,7 +56,7 @@ http://NAS的IP:8080/                 账号 admin，密码见 .env 的 ADMIN_PA
 
 四、验收日报推送
 ----------------
-后台「每日日报」→ 选一天 → 「重推此日报」→ QQ 群 134132323 收到消息
+后台「每日日报」→ 选一天 → 「重推此日报」→ 目标 QQ 群收到消息
 
 五、构建日志怎么看好坏
 ----------------------
@@ -69,10 +68,10 @@ http://NAS的IP:8080/                 账号 admin，密码见 .env 的 ADMIN_PA
 六、失败对照
 ------------
 容器一直「重启中」+ 日志 PermissionError: '/app/data/images'
-    → 挂载目录属主 / ACL 问题。本包 compose 已带 user: "0:0" 与启动前
-      chmod -R 777 /app/data，正常不会再出现。
-      若仍出现：文件管理里把 data 目录权限改成所有人读写；再不行就把
-      volumes 换成命名卷 psluyong_data:/app/data（会牺牲现有数据）。
+    → 挂载目录属主不对。容器以 UID/GID 1000（appuser）运行，首次部署前在 NAS 上
+      执行一次（之后不要再改权限，更不要 chmod -R 777）：
+        sudo chown -R 1000:1000 /volume1/docker/psluyong-lite/data
+      全新空目录通常可直接跳过；仍报错就确认挂载路径与上面的路径一致。
 
 dockerfile parse error / unknown instruction
     → Dockerfile 里装的是 compose 内容，两个文件搞反了
@@ -83,20 +82,8 @@ COPY server ... not found
 env file .env not found / SECRET_KEY 未设置
     → .env 没上传，或存成了 .env.txt（Windows 隐藏扩展名的坑）
 
-推送 40034102「主动消息失败, 无权限」
-    → 手机 QQ → 该群 → 设置 → 机器人 → 打开「机器人主动在群聊内发言」
-
-推送 40013 / 401
-    → .env 的 QQ_BOT_APPID / QQ_BOT_SECRET 填错或已在后台重置，去 q.qq.com 重新复制
-
-推送 40054002 / 404
-    → QQ_BOT_GROUP_OPENID 填成了群号；按 docs/DEPLOY.md 三.2 重新取
-
-「该机器人去火星了，稍后再试吧」
-    → 开放平台的后台没填 NAS 出口公网 IP（IP 白名单）
-
 仪表盘日报一行是灰点「未配置」
-    → 三项 QQ_BOT_* 没填齐，此时日报只生成不推送（不是故障）
+    → 没接推送通道，此时日报只生成不推送（不是故障）
 
 七、这台机器是 ARM64
 --------------------
@@ -105,17 +92,18 @@ env file .env not found / SECRET_KEY 未设置
 
 八、备份与安全
 --------------
-备份只需备份 data/ 目录。
-8080 是管理后台，不要直接暴露公网，只在内网用或前面挂 HTTPS 反代。
+备份只需备份 data/ 目录（备份与图片镜像是同机，残余风险见 docs/DEPLOY.md §3.2）。
+8080 是管理后台，不要直接映射公网；只在内网用，或按 docs/DEPLOY.md 第五节经
+UGREENlink/反代接入（需 TLS、client_max_body_size 70m、TRUST_PROXY=1 与访问控制）。
 数据回滚：docker exec <容器名> python -m server.backup --list 找备份，
 --restore <文件> --rehearse 先彩排，通过后 --restore <文件> 真恢复，
 然后重启项目。完整步骤见 docs/DEPLOY.md 第五节「回滚」。
 
 密钥泄露（截图外流 / 误提交进 git）要轮换 .env 里的值，镜像里已带轮换脚本：
-    docker compose exec web python scripts/rotate_secrets.py --dry-run    # 先看计划，不落盘
-    docker compose exec web python scripts/rotate_secrets.py --yes --backup-dir /tmp/env-backups
+    docker compose exec server python scripts/rotate_secrets.py --dry-run    # 先看计划，不落盘
+    docker compose exec server python scripts/rotate_secrets.py --yes --backup-dir /tmp/env-backups
     docker compose up -d                                                  # 重启，进程才会重新读 .env
-轮换后必须同步：NapCat「网络配置 → HTTP 服务端」的 Token、每台员工客户端的 API Key。
+轮换后必须同步：每台员工客户端的 API Key。
 注意：只改 .env 的 ADMIN_PASSWORD 不会改库里已有的管理员密码，脚本会顺手重置。
 完整说明见 docs/DEPLOY.md 第七节「密钥轮换」。
 

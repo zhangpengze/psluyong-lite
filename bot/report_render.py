@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from server.app.timeutil import business_now
 
 # 单条消息的长度上限，按 **字节** 算（一个汉字 3 字节）：中文报表写 1300 字
 # 就接近 4KB 了。官方接口对 content 的长度是整条拒收（回 err_code，不是截断），
@@ -104,5 +104,5 @@ def render(stats: dict, final: bool = False, partner_limit: int = 5) -> str:
     if final:
         lines.append("说明：这是当天的终版，已包含 18:00 之后补录的记录。")
 
-    lines.append(f"生成时间：{datetime.now():%Y-%m-%d %H:%M}")
+    lines.append(f"生成时间：{business_now():%Y-%m-%d %H:%M}")
     return "\n".join(lines)

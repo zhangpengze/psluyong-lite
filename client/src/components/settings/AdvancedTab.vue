@@ -105,8 +105,8 @@ async function saveDiagBundle() {
 <template>
   <div class="field">
     <label>Photoshop 路径</label>
-    <input v-model="form.ps_path" type="text" placeholder="留空＝自动识别（推荐）" :style="psPathOk ? '' : 'border-color: var(--err)'" />
-    <div v-if="!psPathOk" class="hint" style="color: var(--err)">不是完整路径，应以盘符（如 C:\）开头</div>
+    <input v-model="form.ps_path" type="text" placeholder="留空＝自动识别（推荐）" :class="{ 'input-error': !psPathOk }" />
+    <div v-if="!psPathOk" class="hint error">不是完整路径，应以盘符（如 C:\）开头</div>
     <div v-else-if="psShown" class="ps-detect" :class="{ bad: !psShown.found }">
       <div class="pd-line">
         <svg v-if="psShown.found" class="pd-ico ok" viewBox="0 0 16 16" width="12" height="12">
@@ -135,7 +135,7 @@ async function saveDiagBundle() {
       <div v-if="psShown.found" class="pd-path" :title="psShown.path">{{ psShown.path }}</div>
       <!-- 识别不到时才需要指路：认出来了还唠叨"任意版本都能认"是噪音 -->
       <div v-else class="hint">请先安装 Photoshop；装完仍识别不到再手动填上面的路径</div>
-      <div v-if="psShown.override_missing" class="hint" style="color: var(--err)">
+      <div v-if="psShown.override_missing" class="hint error">
         你手动填写的路径不存在，当前用的是自动识别结果
       </div>
     </div>
@@ -143,14 +143,14 @@ async function saveDiagBundle() {
   </div>
   <div class="field">
     <label>输出目录</label>
-    <input v-model="form.output_dir" type="text" placeholder="D:\期刊录用" :style="outputDirOk ? '' : 'border-color: var(--err)'" />
-    <div v-if="!outputDirOk" class="hint" style="color: var(--err)">不是完整路径，应以盘符（如 D:\）开头；相对路径会导致导出失败</div>
+    <input v-model="form.output_dir" type="text" placeholder="D:\期刊录用" :class="{ 'input-error': !outputDirOk }" />
+    <div v-if="!outputDirOk" class="hint error">不是完整路径，应以盘符（如 D:\）开头；相对路径会导致导出失败</div>
     <div v-else class="hint">生成的成品图片保存在这里，修改后对下次生成生效</div>
   </div>
   <div class="field">
     <label>模板目录</label>
-    <input v-model="form.template_dir" type="text" placeholder="留空则用默认目录" :style="templateDirOk ? '' : 'border-color: var(--err)'" />
-    <div v-if="!templateDirOk" class="hint" style="color: var(--err)">不是完整路径，应以盘符（如 D:\）开头</div>
+    <input v-model="form.template_dir" type="text" placeholder="留空则用默认目录" :class="{ 'input-error': !templateDirOk }" />
+    <div v-if="!templateDirOk" class="hint error">不是完整路径，应以盘符（如 D:\）开头</div>
     <div v-else class="hint">一般不用改；要放共享盘统一更新时再改</div>
   </div>
   <div class="row">
@@ -168,8 +168,8 @@ async function saveDiagBundle() {
   <div class="diag-row">
     <span class="diag-ver">客户端 v{{ appVersion }} · 本地服务 v{{ diag?.version ?? '—' }}</span>
     <span class="spacer" />
-    <a class="link" @click="copyDiag">复制诊断信息</a>
-    <a class="link" @click="diagBusy ? undefined : saveDiagBundle">{{ diagBusy ? '正在打包…' : '导出诊断包' }}</a>
-    <a class="link" @click="openLogs">打开日志</a>
+    <a class="link" role="button" tabindex="0" @click="copyDiag" @keydown.enter.prevent="copyDiag">复制诊断信息</a>
+    <a class="link" role="button" tabindex="0" @click="diagBusy ? undefined : saveDiagBundle" @keydown.enter.prevent="!diagBusy && saveDiagBundle()">{{ diagBusy ? '正在打包…' : '导出诊断包' }}</a>
+    <a class="link" role="button" tabindex="0" @click="openLogs" @keydown.enter.prevent="openLogs">打开日志</a>
   </div>
 </template>

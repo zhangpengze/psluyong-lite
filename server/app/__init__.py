@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from flask import Flask, jsonify, render_template, request
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 from .config import Config, ensure_dirs
 from .db import db
@@ -15,6 +16,18 @@ from .db import db
 def create_app(config_object: type = Config) -> Flask:
     app = Flask(__name__, template_folder="web/templates", static_folder="web/static")
     app.config.from_object(config_object)
+
+    # 反代后 remote_addr 会全部变成代理 IP，限流、登录锁定、审计 IP 都失真。
+    # 仅在明确配置 TRUST_PROXY=1 时采信 X-Forwarded-*，避免直连客户端伪造头。
+    if app.config.get("TRUST_PROXY"):
+        hops = int(app.config.get("TRUST_PROXY_HOPS") or 1)
+        app.wsgi_app = ProxyFix(
+            app.wsgi_app,
+            x_for=hops,
+            x_proto=hops,
+            x_host=hops,
+            x_port=hops,
+        )
 
     logging.basicConfig(
         level=logging.INFO,
@@ -75,6 +88,11 @@ def _register_security_headers(app: Flask) -> None:
         resp.headers.setdefault(
             "Permissions-Policy", "geolocation=(), microphone=(), camera=()"
         )
+        if app.config.get("SESSION_COOKIE_SECURE"):
+            # 只有明确 HTTPS 部署时才发 HSTS，避免内网 HTTP 被浏览器强制跳转
+            resp.headers.setdefault(
+                "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+            )
         # 静态资源文件名不稳定（app.css 不带 hash），靠 ?v= 做缓存击穿。
         # 这里必须显式赋值：Flask/Werkzeug 的 send_file 已先下发
         # Cache-Control: no-cache，setdefault 碰到既有值不会覆盖，实测拿不到
@@ -130,9 +148,11 @@ def _register_filters(app: Flask) -> None:
 def _register_error_handlers(app: Flask) -> None:
     @app.errorhandler(413)
     def too_large(_e):
+        limit_mb = max(1, int(app.config["MAX_CONTENT_LENGTH"] / 1024 / 1024))
+        message = f"上传文件超过大小限制（上限 {limit_mb}MB）"
         if request.path.startswith("/api/"):
-            return jsonify({"ok": False, "error": "上传文件超过大小限制"}), 413
-        return "上传文件超过大小限制", 413
+            return jsonify({"ok": False, "error": message, "max_upload_mb": limit_mb}), 413
+        return message, 413
 
     @app.errorhandler(404)
     def not_found(_e):

@@ -70,7 +70,14 @@ async function copyName(it: HistoryItem) {
         <div class="rec-main">
           <span class="rec-time">{{ fmtShort(it.created_at) }}</span>
           <span class="rec-c-title">
-            <span class="rec-thumb" @click="it.has_image && emit('view', it)">
+            <span
+              class="rec-thumb"
+              role="button"
+              :tabindex="it.has_image ? 0 : -1"
+              :aria-label="it.has_image ? '查看大图' : undefined"
+              @click="it.has_image && emit('view', it)"
+              @keydown.enter.prevent="it.has_image && emit('view', it)"
+            >
               <img v-if="it.has_image" :src="api.imageUrl(it.id, false, it.created_at)" alt="" loading="lazy" decoding="async" />
               <span v-else class="noimg">无图</span>
             </span>

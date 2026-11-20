@@ -37,6 +37,13 @@ const {
   partnerOptions,
   summary,
   groups,
+  page,
+  pages,
+  loadingMore,
+  loadMore,
+  exporting,
+  exportMsg,
+  exportRecords,
   pickQuick,
   clearDates,
   toggleDay,
@@ -188,9 +195,22 @@ onUnmounted(() => window.removeEventListener('keydown', onLightboxKeydown))
       @view="viewing = $event"
     />
 
-    <!-- 底部操作：打开本机输出目录 -->
+    <!-- 底部操作：翻页 / 导出自己的记录 / 打开本机输出目录 -->
     <div v-if="!loading && !error && items.length" class="rec-foot">
-      <a class="link" @click="openOutDir">打开输出文件夹</a>
+      <button
+        v-if="page < pages"
+        class="link"
+        :disabled="loadingMore"
+        @click="loadMore"
+      >
+        {{ loadingMore ? '加载中…' : `加载更多（${page}/${pages}）` }}
+      </button>
+      <button class="link" :disabled="exporting" @click="exportRecords">
+        {{ exporting ? '导出中…' : '导出我的记录' }}
+      </button>
+      <span v-if="exportMsg" class="export-msg">{{ exportMsg }}</span>
+      <span class="spacer" />
+      <a class="link" role="button" tabindex="0" @click="openOutDir" @keydown.enter.prevent="openOutDir">打开输出文件夹</a>
     </div>
 
     <HistoryLightbox v-if="viewing" :item="viewing" @close="viewing = null" />

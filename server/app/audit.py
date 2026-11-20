@@ -22,7 +22,7 @@ ACTION_LABELS = {
     "export_csv": "导出 CSV",
     "push_report": "重推日报",
     "run_report": "生成日报",
-    # 群内指令已随 NapCat 一起删除，但历史库里还有 bot_command 的行——
+    # 群内指令功能已删除，但历史库里还有 bot_command 的行——
     # 留着这条映射，老的审计记录在页面上才显示成人话而不是一个裸 key。
     "bot_command": "群内指令（已下线）",
     "login": "登录成功",
@@ -55,7 +55,7 @@ def log_action(
     """
     from .models import AuditLog
 
-    # 后台线程（如 QQ 机器人回调）没有请求上下文，request.remote_addr
+    # 后台线程（如定时任务）没有请求上下文，request.remote_addr
     # 会抛 RuntimeError——此时 ip 记 None，别让整条审计因此丢掉
     try:
         ip = (request.remote_addr or "")[:64] or None

@@ -262,7 +262,12 @@ def test_多副本不许拦住调度器启动(tmp_path, monkeypatch):
         assert len(created) == 1, "检测到多副本也不能不建调度器"
         sched = created[0]
         assert sched.started is True
-        assert set(sched.jobs) == {"daily_report", "report_patrol", "nightly_maintenance"}
+        assert set(sched.jobs) == {
+            "daily_report",
+            "report_patrol",
+            "nightly_maintenance",
+            "retention_cleanup",
+        }
     finally:
         scheduler_mod.stop_scheduler()
 

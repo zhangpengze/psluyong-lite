@@ -10,8 +10,9 @@
 连日志都没有——凌晨最该知道的"图没镜像"就这么没了。同理，日报未推送与备份失败
 撞在同一分钟也不该互相吞。
 
-HTTP 调用统一走 qqbot_sender.push_to_group（重试常量以那个模块为准，
-测试 monkeypatch qqbot_sender.PUSH_BACKOFF_S 对这里同样生效），故函数内延迟 import。
+出站统一走 `bot.notifier.send_text`（默认未接入任何通道，可注册替换）；
+运维告警另有独立 webhook（`bot/ops_webhook.py`），与日报通道不同源，
+通道故障时仍能报出去。函数内延迟 import 是为了让测试的 monkeypatch 生效。
 """
 
 from __future__ import annotations
@@ -20,7 +21,8 @@ import json
 import logging
 import threading
 import time
-from datetime import datetime
+
+from server.app.timeutil import business_now
 
 logger = logging.getLogger(__name__)
 
@@ -46,14 +48,14 @@ def reset_alert_throttle() -> None:
 
 
 def push_alert(content: str, min_interval_s: int | None = None) -> tuple[bool, str]:
-    """录用失败即时告警：推到日报群。
+    """录用失败即时告警：推到配置的通知通道。
 
-    没配机器人时静默跳过（本地开发/未接机器人时不该报错）；
+    没配通道时静默跳过（本地开发/未接入推送时不该报错）；
     间隔内的重复告警被抑制——失败记录本身已落库，告警只是通知。
     """
     from server.app.config import Config
 
-    from .qqbot_sender import config_problem, push_to_group
+    from .notifier import config_problem, send_text
 
     global _last_alert_at
     interval = Config.ALERT_MIN_INTERVAL_S if min_interval_s is None else min_interval_s
@@ -68,7 +70,7 @@ def push_alert(content: str, min_interval_s: int | None = None) -> tuple[bool, s
             return False, f"告警间隔小于 {interval}s，已抑制"
         _last_alert_at = now
 
-    return push_to_group(content, description="失败告警")
+    return send_text(content, description="失败告警")
 
 
 # ========== 运维告警 ==========
@@ -91,10 +93,9 @@ def reset_ops_alert_throttle() -> None:
 def record_local_alert(kind: str, title: str, detail: str, state: str) -> None:
     """本地告警流水：`<DATA_DIR>/logs/ops-alerts.jsonl`。
 
-    为什么群消息之外还要落一份：告警通道本身也可能挂——机器人被平台停用、
-    access_token 取不到、群 openid 失效，这时"日报推不出去"这件事永远发不出
-    群消息，最该知道的故障恰好静默。落一份本地文件，运维打开目录就能看到
-    这几天到底报了些什么。
+    为什么群消息之外还要落一份：告警通道本身也可能挂——通道未配置、接口超时、
+    群标识失效，这时"日报推不出去"这件事永远发不出群消息，最该知道的故障恰好静默。
+    落一份本地文件，运维打开目录就能看到这几天到底报了些什么。
     """
     try:
         from server.app.config import DATA_DIR
@@ -103,7 +104,7 @@ def record_local_alert(kind: str, title: str, detail: str, state: str) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         line = json.dumps(
             {
-                "at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "at": business_now().strftime("%Y-%m-%d %H:%M:%S"),
                 "kind": kind,
                 "title": title,
                 "detail": detail[:500],
@@ -128,7 +129,8 @@ def push_ops_alert(title: str, detail: str = "", kind: str = "ops") -> tuple[boo
     """
     from server.app.config import Config
 
-    from .qqbot_sender import config_problem, push_to_group
+    from .notifier import UNCONFIGURED, config_problem, send_text
+    from .ops_webhook import send_ops_webhook
 
     key = (kind, title)
     suppressed = 0
@@ -136,12 +138,14 @@ def push_ops_alert(title: str, detail: str = "", kind: str = "ops") -> tuple[boo
     if not Config.ALERT_ON_OPS_FAILURE:
         record_local_alert(kind, title, detail, "disabled")
         return False, "运维告警已关闭（ALERT_ON_OPS_FAILURE=0）"
-    problem = config_problem(need_group=True)
-    if problem:
-        # 没接机器人时只记日志，不报错——本地开发不该因为这条炸掉
-        logger.warning("运维告警未发送（%s）：%s｜%s", problem, title, detail)
+    channel_problem = config_problem(need_group=True)
+    # 独立 webhook 是另一条腿：默认通道没配/挂了也要能报出去
+    webhook_url = (getattr(Config, "ALERT_WEBHOOK_URL", "") or "").strip()
+    if channel_problem and not webhook_url:
+        # 两条通道都没有时只记日志，不报错——本地开发不该因为这条炸掉
+        logger.warning("运维告警未发送（%s）：%s｜%s", channel_problem, title, detail)
         record_local_alert(kind, title, detail, "unconfigured")
-        return False, "未配置推送通道"
+        return False, UNCONFIGURED
 
     now = time.monotonic()
     with _ops_lock:
@@ -167,7 +171,25 @@ def push_ops_alert(title: str, detail: str = "", kind: str = "ops") -> tuple[boo
         record_local_alert(kind, title, detail, f"suppressed#{suppressed}")
         return False, f"同类告警 {OPS_ALERT_MIN_INTERVAL_S}s 内已发过，本次已抑制（第 {suppressed} 次）"
 
-    content = f"【系统告警】{title}\n{detail}\n时间：{datetime.now():%m-%d %H:%M}"
-    ok, message = push_to_group(content, description="运维告警")
-    record_local_alert(kind, title, detail, "sent" if ok else f"failed:{message}"[:120])
+    content = f"【系统告警】{title}\n{detail}\n时间：{business_now():%m-%d %H:%M}"
+    ok_channel, msg_channel = False, f"通道未配置（{channel_problem}）"
+    if not channel_problem:
+        ok_channel, msg_channel = send_text(content, description="运维告警")
+    ok_hook, msg_hook = False, "未配置 ALERT_WEBHOOK_URL"
+    if webhook_url:
+        # 独立通道：失败不影响默认通道的结果，反之亦然
+        ok_hook, msg_hook = send_ops_webhook(kind, title, detail)
+
+    ok = ok_channel or ok_hook
+    if ok:
+        parts = []
+        if ok_channel:
+            parts.append("通知通道")
+        if ok_hook:
+            parts.append("webhook")
+        message = "推送成功（" + " + ".join(parts) + "）"
+        record_local_alert(kind, title, detail, "sent")
+    else:
+        message = f"通道: {msg_channel}；webhook: {msg_hook}" if webhook_url else msg_channel
+        record_local_alert(kind, title, detail, f"failed:{message}"[:120])
     return ok, message

@@ -43,6 +43,9 @@ static INSTANCE_LISTENER: OnceLock<TcpListener> = OnceLock::new();
 
 struct Sidecar(Mutex<Option<Child>>);
 
+/// 应用退出时置 true，监督线程看到后不再拉起新 sidecar。
+struct SidecarStopping(AtomicBool);
+
 /// 是否正在生成（前端生成任务开始/结束时同步过来）。
 /// 生成中直接关窗会中断 PS 任务，还可能让 Photoshop 留着打开的模板，
 /// 所以 CloseRequested 时要拦下来问一句。
@@ -830,6 +833,129 @@ fn spawn_instance_listener(app: &AppHandle) {
     });
 }
 
+// ==================== sidecar 生命周期：启动 + 监督重启 ====================
+
+/// sidecar 退出后的重启退避：起步 1s，连续崩溃/启动失败翻倍，封顶 60s。
+const SIDECAR_RESTART_MIN_MS: u64 = 1_000;
+const SIDECAR_RESTART_MAX_MS: u64 = 60_000;
+/// 监督线程轮询子进程状态的间隔
+const SIDECAR_POLL_MS: u64 = 500;
+/// 跑满这个时长才算"稳定启动"，退出后重置退避；短于此视为崩溃循环
+const SIDECAR_STABLE_MS: u64 = 10_000;
+
+/// 起一次 sidecar。失败返回 None，原因已经写进日志。
+fn spawn_sidecar(app: &AppHandle) -> Option<Child> {
+    let mut cmd = match resolve_sidecar(app) {
+        Some(cmd) => cmd,
+        None => {
+            eprintln!("未找到 sidecar，请确认已打包或设置 PSLUYONG_SIDECAR_EXE");
+            return None;
+        }
+    };
+    match cmd.spawn() {
+        Ok(child) => {
+            println!("sidecar 已启动，pid={}", child.id());
+            // 入 job：Tauri 被强杀时由内核把 sidecar 与它后来的 worker
+            // 一起收走。失败只警告——看门狗才是主路径，兜底不该拦启动。
+            if let Err(e) = win_job::guard(&child) {
+                eprintln!("sidecar 未能加入 job 对象（兜底降级为父进程看门狗）: {e}");
+            }
+            Some(child)
+        }
+        Err(e) => {
+            eprintln!("sidecar 启动失败: {e}");
+            None
+        }
+    }
+}
+
+fn sidecar_stopping(app: &AppHandle) -> bool {
+    app.try_state::<SidecarStopping>()
+        .map(|s| s.0.load(Ordering::SeqCst))
+        .unwrap_or(false)
+}
+
+/// sidecar 监督线程：运行中意外退出（崩溃、被任务管理器结束、被安全软件拦掉）
+/// 后自动拉起，员工不必自己重启软件。
+///
+/// 只在应用真正退出（`SidecarStopping` 置位）时结束；启动阶段失败也走同一条
+/// 退避路径，避免打包异常时每 500ms 刷一条日志。
+fn spawn_sidecar_supervisor(app: AppHandle) {
+    thread::spawn(move || {
+        let mut backoff = SIDECAR_RESTART_MIN_MS;
+        let mut spawned_at: Option<Instant> = None;
+        loop {
+            if sidecar_stopping(&app) {
+                return;
+            }
+
+            // 子进程是否已退出/不存在。None 也算"需要拉起"——首次启动失败时
+            // 监督线程就是唯一的补救路径。
+            let mut exited = false;
+            if let Some(state) = app.try_state::<Sidecar>() {
+                if let Ok(mut guard) = state.0.lock() {
+                    match guard.as_mut() {
+                        Some(child) => match child.try_wait() {
+                            Ok(Some(status)) => {
+                                println!("sidecar 已退出（{status}），准备自动重启");
+                                *guard = None;
+                                exited = true;
+                            }
+                            Ok(None) => {}
+                            Err(e) => {
+                                eprintln!("sidecar 状态检查失败（{e}），准备自动重启");
+                                let _ = child.kill();
+                                let _ = child.wait();
+                                *guard = None;
+                                exited = true;
+                            }
+                        },
+                        None => exited = true,
+                    }
+                }
+            }
+
+            if !exited {
+                thread::sleep(Duration::from_millis(SIDECAR_POLL_MS));
+                continue;
+            }
+
+            // 跑够 10s 才算稳定；否则是崩溃循环，退避翻倍，别把 CPU 打满
+            if let Some(t) = spawned_at.take() {
+                backoff = if t.elapsed().as_millis() as u64 >= SIDECAR_STABLE_MS {
+                    SIDECAR_RESTART_MIN_MS
+                } else {
+                    (backoff * 2).min(SIDECAR_RESTART_MAX_MS)
+                };
+            }
+
+            // 退避等待期间分段检查退出标志，避免和应用退出抢时间
+            let deadline = Instant::now() + Duration::from_millis(backoff);
+            while Instant::now() < deadline {
+                if sidecar_stopping(&app) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            if sidecar_stopping(&app) {
+                return;
+            }
+
+            let child = spawn_sidecar(&app);
+            if child.is_some() {
+                spawned_at = Some(Instant::now());
+            } else {
+                backoff = (backoff * 2).min(SIDECAR_RESTART_MAX_MS);
+            }
+            if let Some(state) = app.try_state::<Sidecar>() {
+                if let Ok(mut guard) = state.0.lock() {
+                    *guard = child;
+                }
+            }
+        }
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // 单实例：先占端口。占不上就尝试通知首实例后退出；
@@ -854,28 +980,10 @@ pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             let handle = app.handle().clone();
-            let child = match resolve_sidecar(&handle) {
-                Some(mut cmd) => match cmd.spawn() {
-                    Ok(child) => {
-                        println!("sidecar 已启动，pid={}", child.id());
-                        // 入 job：Tauri 被强杀时由内核把 sidecar 与它后来的 worker
-                        // 一起收走。失败只警告——看门狗才是主路径，兜底不该拦启动。
-                        if let Err(e) = win_job::guard(&child) {
-                            eprintln!("sidecar 未能加入 job 对象（兜底降级为父进程看门狗）: {e}");
-                        }
-                        Some(child)
-                    }
-                    Err(e) => {
-                        eprintln!("sidecar 启动失败: {e}");
-                        None
-                    }
-                },
-                None => {
-                    eprintln!("未找到 sidecar，请确认已打包或设置 PSLUYONG_SIDECAR_EXE");
-                    None
-                }
-            };
+            // 首次启动失败不再只是打一行日志：监督线程会按退避一直重试
+            let child = spawn_sidecar(&handle);
             app.manage(Sidecar(Mutex::new(child)));
+            app.manage(SidecarStopping(AtomicBool::new(false)));
             app.manage(Mutex::new(DockState::default()));
             app.manage(BusyFlag::default());
             app.manage(TopPref::default());
@@ -887,6 +995,8 @@ pub fn run() {
                 eprintln!("托盘创建失败: {e}");
             }
             spawn_instance_listener(&handle);
+            // 监督线程：sidecar 运行中意外退出后自动拉起
+            spawn_sidecar_supervisor(handle.clone());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -953,6 +1063,10 @@ pub fn run() {
         .expect("Tauri 初始化失败")
         .run(|app_handle, event| {
             if let tauri::RunEvent::ExitRequested { .. } = event {
+                // 先置退出标志，监督线程才不会在 kill 之后又拉起一个新的
+                if let Some(stopping) = app_handle.try_state::<SidecarStopping>() {
+                    stopping.0.store(true, Ordering::SeqCst);
+                }
                 if let Some(state) = app_handle.try_state::<Sidecar>() {
                     if let Ok(mut guard) = state.0.lock() {
                         if let Some(mut child) = guard.take() {
@@ -1127,7 +1241,9 @@ mod child_job_tests {
     #[test]
     fn 启动_sidecar_之后必须把它放进_job() {
         let src = include_str!("lib.rs").replace("\r\n", "\n");
-        let call = format!("\n                        if let Err(e) = {}(&child) {{\n", "win_job::guard");
+        // 不写死缩进：guard 调用从 setup 挪进了 spawn_sidecar 的 match 分支，
+        // 写死缩进的守卫会变成"红在正确的事上"的噪音。只钉接线本身。
+        let call = format!("if let Err(e) = {}(&child) {{", "win_job::guard");
         assert!(src.contains(&call), "spawn 之后没有调 win_job::guard，强杀时兜底是空的");
         assert!(src.contains("\nmod win_job;\n"), "模块没声明，guard 编译不进来");
     }

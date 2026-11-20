@@ -109,9 +109,16 @@ class FakeClient:
         self.fail_status = fail_status
         self.submitted: list[dict] = []
         self.list_calls: list[tuple] = []
+        # 业务日期：测试可改成固定值，验证"以服务端为准"
+        self.today = None
 
     def health(self):
         return self.fail_status is None
+
+    def business_today(self):
+        from datetime import date
+
+        return self.today or date.today()
 
     def submit_record(self, fields, image_path):
         if self.fail_status is not None:
@@ -119,9 +126,21 @@ class FakeClient:
         self.submitted.append({"fields": fields, "image": str(image_path) if image_path else None})
         return {"id": len(self.submitted)}
 
-    def list_records(self, employee, size=60, start="", end=""):
-        self.list_calls.append((employee, size, start, end))
-        return {"items": [{"id": 1, "author": "李四", "title": "深度学习"}], "total": 42}
+    def upload_limit_bytes(self) -> int:
+        return 63 * 1024 * 1024
+
+    def upload_limit_mb(self) -> float:
+        return 63.0
+
+    def list_records(self, employee, size=60, start="", end="", page=1):
+        self.list_calls.append((employee, size, start, end, page))
+        return {
+            "items": [{"id": 1, "author": "李四", "title": "深度学习"}],
+            "total": 42,
+            "page": page,
+            "pages": 1,
+            "size": size,
+        }
 
 
 def test_status_endpoint(sc, configured, monkeypatch):
@@ -465,6 +484,20 @@ def test_export_carries_generation_date(sc, configured, monkeypatch):
     assert fake.submitted[0]["fields"]["work_date"] == date.today().isoformat()
 
 
+def test_history_uses_server_business_date(sc, configured, monkeypatch):
+    """员工机时钟/时区不对时，"今天"必须以服务端业务日期为准"""
+    from datetime import date
+
+    fake = FakeClient()
+    fake.today = date(2026, 1, 2)
+    monkeypatch.setattr(sidecar_server, "_client", lambda cfg: fake)
+
+    data = sc.get("/history?range=7").get_json()
+
+    assert data["today"] == "2026-01-02"
+    assert data["end"] == "2026-01-02", "区间终点也要按服务端日期算"
+
+
 def test_history_range_drives_window_and_total(sc, configured, monkeypatch):
     """服务端默认只给近 7 天：客户端必须显式传区间，并把 total 透传上去"""
     from datetime import date, timedelta
@@ -475,13 +508,17 @@ def test_history_range_drives_window_and_total(sc, configured, monkeypatch):
 
     data = sc.get("/history?range=30").get_json()
     assert data["total"] == 42, "total 要透传，否则界面只能显示本页条数"
-    employee, size, start, end = fake.list_calls[-1]
+    employee, size, start, end, page = fake.list_calls[-1]
     assert employee == "张三"
+    assert size == 50, "默认每页 50，翻页交给前端"
+    assert page == 1
     assert start == (today - timedelta(days=29)).isoformat()
     assert end == today.isoformat()
 
-    sc.get("/history?range=all")
-    assert fake.list_calls[-1][2] == "2000-01-01", "全部区间要绕开服务端默认的 7 天窗口"
+    sc.get("/history?range=all&page=3&size=100")
+    employee, size, start, end, page = fake.list_calls[-1]
+    assert start == "2000-01-01", "全部区间要绕开服务端默认的 7 天窗口"
+    assert (page, size) == (3, 100), "分页参数必须透传给服务端"
 
     sc.get("/history?range=abc")
     assert fake.list_calls[-1][2] == (today - timedelta(days=6)).isoformat(), "非法值回退近 7 天"
@@ -507,7 +544,7 @@ def test_history_custom_range_and_echo(sc, configured, monkeypatch):
     assert fake.list_calls[-1][2] == "2026-09-01"
     assert fake.list_calls[-1][3] == "2026-09-30"
     assert (data["start"], data["end"]) == ("2026-09-01", "2026-09-30")
-    assert data["size"] == 60, "30 天跨度边界上按小范围处理，没必要拉 200 条"
+    assert data["size"] == 50, "默认每页 50；跨度不再决定固定条数"
 
     # 只填起始日 → 补到今天
     data = sc.get("/history?range=custom&start=2026-09-01").get_json()
@@ -528,9 +565,11 @@ def test_history_custom_range_and_echo(sc, configured, monkeypatch):
         assert data["range"] == "7"
         assert data["start"] == (today - timedelta(days=6)).isoformat()
 
-    # 跨度 ≥ 30 天才拉满 200 条
+    # 长跨度也按页取，默认 50；不再出现"跨度大就固定拉 200 条"的硬截断
     data = sc.get("/history?range=custom&start=2026-01-01&end=2026-09-30").get_json()
-    assert data["size"] == 200
+    assert data["size"] == 50
+    data = sc.get("/history?range=custom&start=2026-01-01&end=2026-09-30&size=200&page=2").get_json()
+    assert data["size"] == 200 and data["page"] == 2
 
 
 # ========== 跨站请求与 Origin 校验 ==========

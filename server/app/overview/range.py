@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta
 
+from ..timeutil import business_today
+
 # 快捷区间的天数跨度（含今天）。昨天是特殊单日档。
 PRESETS: dict[str, int] = {"today": 0, "yesterday": 1, "7d": 6, "30d": 29}
 PRESET_LABELS = {
@@ -43,7 +45,7 @@ def parse_range(args) -> tuple[date, date, str, str]:
     preset 用于页面高亮当前 chip；custom 时前端回显输入的起止日期。
     """
     preset = (args.get("range") or "7d").strip()
-    today = date.today()
+    today = business_today()
 
     if preset == "custom":
         start = _parse_date(args.get("start"))

@@ -23,6 +23,7 @@ import HistoryPanel from './components/HistoryPanel.vue'
 import SettingsPanel from './components/SettingsPanel.vue'
 import ToastHost from './components/ToastHost.vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
+import { isServerUrlConfigured } from './utils/validate'
 
 const { confirm } = useConfirm()
 
@@ -65,7 +66,8 @@ useMainHeight({ route, booting })
  *  label 是悬停提示里的完整说法。 */
 const setupItems = computed(() => [
   { label: '填写你的姓名', short: '姓名', done: !!cfg.value?.employee_name },
-  { label: '填写服务器地址', short: '服务器地址', done: !!cfg.value?.server_url },
+  // 服务器地址的默认值是 127.0.0.1（本机调试），对员工等于没配
+  { label: '填写服务器地址', short: '服务器地址', done: isServerUrlConfigured(cfg.value?.server_url) },
   { label: '填写 API Key（向主管索取）', short: 'API Key', done: !!cfg.value?.api_key },
 ])
 /** 只列还没做的项，已完成的不占地方；短词印在主按钮上，完整说法挂按钮 title */
@@ -199,8 +201,9 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
       @toggle-theme="toggleTheme"
     />
 
-    <main ref="bodyRef" class="body" :class="{ bare: route !== 'main' }">
-      <div v-if="booting" class="empty">
+    <main class="body" :class="{ bare: route !== 'main' }">
+      <!-- 启动中：虚线圆旋转，比静态圆更像"还活着"；spin keyframes 与搜索刷新共用 -->
+      <div v-if="booting" class="empty booting">
         <span class="e-ico">
           <svg viewBox="0 0 16 16" width="18" height="18">
             <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.3" stroke-dasharray="28 12" />
@@ -212,8 +215,8 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
       <template v-else>
         <div v-if="loadError" class="result fail">
           <div class="head"><span class="ico">!</span>{{ loadError }}</div>
-          <div>客户端可能还在启动本地服务，点下面按钮再试一次；仍不行请重启软件。</div>
-          <button class="btn ghost sm" style="margin-top: 9px" @click="retryBoot">重试连接</button>
+          <div>本地服务会由客户端自动重启（通常几秒）。点下面按钮再试一次；多次失败请把「设置 → 关于」里的日志发给管理员。</div>
+          <button class="btn ghost sm mt-3" @click="retryBoot">重试连接</button>
         </div>
 
         <!-- 配置没配完时不再单独占一条横幅：那句话搬到主按钮上
@@ -234,7 +237,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
             自动识别没找到 Photoshop（任意版本、任意盘符都会找）。请先安装，
             或到设置里手动指定路径。
           </div>
-          <button class="btn ghost sm" style="margin-top: 9px" @click="openAux('settings')">去设置</button>
+          <button class="btn ghost sm mt-3" @click="openAux('settings')">去设置</button>
         </div>
 
         <RecordForm
@@ -288,8 +291,8 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
       <span v-if="unsynced > 0" class="dead" :title="unsyncedHint">待补报 {{ unsynced }} 次</span>
       <span v-if="deadCount > 0" class="dead" :title="deadHint">死信 {{ deadCount }} 条</span>
       <div class="spacer" />
-      <a v-if="pending > 0" class="link" @click="flushQueue">立即补传</a>
-      <a v-if="deadCount > 0" class="dead-link" @click="retryDead">重试死信</a>
+      <a v-if="pending > 0" class="link" role="button" tabindex="0" @click="flushQueue" @keydown.enter.prevent="flushQueue">立即补传</a>
+      <a v-if="deadCount > 0" class="dead-link" role="button" tabindex="0" @click="retryDead" @keydown.enter.prevent="retryDead">重试死信</a>
     </footer>
   </div>
 

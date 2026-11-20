@@ -3,7 +3,8 @@ FROM python:3.11-slim
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     TZ=Asia/Shanghai \
-    DATA_DIR=/app/data
+    DATA_DIR=/app/data \
+    FLASK_APP=server.wsgi:app
 
 WORKDIR /app
 
@@ -18,7 +19,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY server ./server
 COPY bot ./bot
 COPY core ./core
-# 只带运维脚本：密钥轮换要在容器内能跑（docker compose exec web python scripts/rotate_secrets.py）。
+# 只带运维脚本：密钥轮换要在容器内能跑（docker compose exec server python scripts/rotate_secrets.py）。
 # 开发探针（probe_*/shot_*/verify_*）不进镜像，.dockerignore 里整体排除了 scripts/。
 COPY scripts/rotate_secrets.py ./scripts/rotate_secrets.py
 

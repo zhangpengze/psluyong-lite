@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import date, timedelta
+from datetime import timedelta
 
 from flask import Blueprint, Response, jsonify, request, send_file
 
@@ -19,6 +19,7 @@ from ..auth import admin_required, api_key_required, api_or_session, csrf_protec
 from ..models import STATUS_FAILED, STATUS_SUCCESS
 from ..services import records_lifecycle, records_read, records_service
 from ..storage import ImageValidationError, resolve_image_path
+from ..timeutil import business_today
 from ..upload_guard import upload_guard
 from . import records_csv
 
@@ -67,10 +68,11 @@ def create_record():
     if not author or not title:
         return jsonify({"ok": False, "error": "作者和标题不能为空"}), 400
 
-    work_date = records_service.parse_date(form.get("work_date"), date.today())
+    # 业务日期只认服务端时区（BUSINESS_TIMEZONE），不认客户端时钟
+    today = business_today()
+    work_date = records_service.parse_date(form.get("work_date"), today)
     # 客户端时钟错乱 / 手工调用会把 2099 年的记录塞进统计，让"今日录用"
     # 之类的口径永久失真。留 +1 天给跨时区的凌晨提交，往回留一年。
-    today = date.today()
     if work_date > today + timedelta(days=1) or work_date < today - timedelta(days=365):
         return jsonify({"ok": False, "error": "工作日期超出允许范围（近一年内）"}), 400
     status = form.get("status", STATUS_SUCCESS)

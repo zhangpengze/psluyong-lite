@@ -51,8 +51,8 @@ async function testConnection() {
   </div>
   <div class="field">
     <label>服务器地址<span class="req">*</span></label>
-    <div class="row" style="align-items: center">
-      <input v-model="form.server_url" type="text" placeholder="http://192.168.1.10:8080" style="flex: 1 1 auto; min-width: 0" />
+    <div class="row center">
+      <input v-model="form.server_url" type="text" placeholder="http://192.168.1.10:8080" />
       <button class="btn ghost sm" style="flex: 0 0 auto; width: auto; white-space: nowrap" :disabled="testing" @click="testConnection">
         {{ testing ? '测试中…' : '测试连接' }}
       </button>
@@ -76,6 +76,9 @@ async function testConnection() {
         </svg>
       </button>
     </div>
-    <div class="hint">每个员工一个，用来向服务器证明身份；丢了找主管重新要</div>
+    <div class="hint">
+      全公司共用一个 API Key（内网单 Key 信任模型），由主管发放：持有它就能读取全部同事的记录，
+      请勿外传；人员离职或 Key 疑似泄露时，请让主管立即更换并重新分发。
+    </div>
   </div>
 </template>

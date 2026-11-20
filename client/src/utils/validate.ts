@@ -9,6 +9,24 @@ export function isHttpUrl(v: string): boolean {
 }
 
 /**
+ * 首次配置是否真的填过服务器地址。
+ *
+ * sidecar 的默认值是 `http://127.0.0.1:8080`（本机调试用），对员工来说等于
+ * 没配：记录只会发到自己电脑上，永远到不了 NAS。所以 loopback 一律视为未完成，
+ * 否则首次启动的"还差几步"会直接显示已完成，员工点生成才发现传不上去。
+ */
+export function isServerUrlConfigured(v: string | null | undefined): boolean {
+  const raw = (v ?? '').trim()
+  if (!raw || !isHttpUrl(raw)) return false
+  try {
+    const host = new URL(raw).hostname.toLowerCase()
+    return !['127.0.0.1', 'localhost', '0.0.0.0', '::1', '[::1]'].includes(host)
+  } catch {
+    return false
+  }
+}
+
+/**
  * 路径字段必须是完整路径（Windows 盘符开头）。
  * 不拦的代价：员工填个「姓名」当时看不出问题，生成时 PS 才报
  * 「文件不存在」，谁都想不到是这里填错了（真实踩坑）。

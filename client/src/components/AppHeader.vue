@@ -20,8 +20,9 @@ const emit = defineEmits<{
 
 <template>
   <header class="header">
-    <div class="h-logo">录</div>
-    <div class="h-brand">期刊录用助手</div>
+    <!-- 只留「录」图标：软件名已由系统标题栏显示，再写一遍就是两行重复，
+         而且在 360px 里白占约 70px 给图标按钮 -->
+    <div class="h-logo" title="期刊录用助手">录</div>
 
     <div class="h-actions">
       <button class="icon-btn" title="记录（独立窗口）" aria-label="打开记录窗口" @click="emit('open-aux', 'history')">

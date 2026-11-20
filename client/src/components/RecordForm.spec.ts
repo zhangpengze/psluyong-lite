@@ -43,7 +43,7 @@ describe('RecordForm（拆分后）', () => {
     await btn.trigger('click')
     // fetch 失败的时机取决于环境，轮询等待失败结果条出现
     await vi.waitFor(() => expect(wrapper!.find('.rbar.fail').exists()).toBe(true), { timeout: 3000 })
-    expect(wrapper.find('.rb-msg').text()).toContain('本地服务未启动')
+    expect(wrapper.find('.rb-msg').text()).toContain('本地服务正在重启')
     await vi.waitFor(() => {
       const busyEvents = wrapper!.emitted('busy-change')?.map((e) => e[0]) ?? []
       expect(busyEvents).toContain(true)

@@ -33,6 +33,14 @@ def kpi_html(ov: dict) -> str:
         if k["failed"]
         else f'失败 {k["failed"]}'
     )
+    # 无调用时成功率没有分母，显示「—」而不是 0.0%——0.0% 会被读成"全部失败"
+    rate_value = f'{k["success_rate"]:.1f}<span class="unit">%</span>' if k["calls"] else "—"
+    # 上一周期没有数据时不说"环比上一周期"，否则读起来像一句重复的病句
+    delta_hint = (
+        _delta_html(k["calls_delta_pct"]) + " 环比上一周期"
+        if k["calls_delta_pct"] is not None
+        else '<span class="delta flat">上一周期无数据，暂无环比</span>'
+    )
     return "".join(
         [
             '<div class="kpi"><div class="label">合作伙伴</div>'
@@ -40,9 +48,9 @@ def kpi_html(ov: dict) -> str:
             f'<div class="hint">{new_hint}</div></div>',
             '<div class="kpi"><div class="label">模板调用</div>'
             f'<div class="value">{_num(k["calls"])}<span class="unit">次</span></div>'
-            f'<div class="hint">{_delta_html(k["calls_delta_pct"])} 环比上一周期</div></div>',
+            f'<div class="hint">{delta_hint}</div></div>',
             '<div class="kpi"><div class="label">成功率</div>'
-            f'<div class="value">{k["success_rate"]:.1f}<span class="unit">%</span></div>'
+            f'<div class="value">{rate_value}</div>'
             f'<div class="hint">成功 {k["success"]} · {failed_hint}</div></div>',
             '<div class="kpi"><div class="label">活跃员工</div>'
             f'<div class="value">{k["employees_active"]}<span class="unit">人</span></div>'
@@ -58,7 +66,7 @@ def _short_date(iso: str) -> str:
 
 def _trend_svg(series: list[dict], peak_count: int) -> str:
     n = len(series)
-    x0, x1 = 36.0, 550.0
+    x0, x1 = 36.0, 540.0
     y0, y1 = 14.0, 154.0
     vmax = max(1, peak_count)
     span = y1 - y0

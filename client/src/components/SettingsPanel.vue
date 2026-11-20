@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { api, type ClientConfig, type PsInfo, type TemplateItem } from '../api/sidecar'
 import { useToast } from '../composables/useToast'
-import { isHttpUrl, isWinAbsPath } from '../utils/validate'
+import { isHttpUrl, isServerUrlConfigured, isWinAbsPath } from '../utils/validate'
 import AccountTab from './settings/AccountTab.vue'
 import TemplatesTab from './settings/TemplatesTab.vue'
 import GenerateTab from './settings/GenerateTab.vue'
@@ -129,7 +129,11 @@ watch(
     // 第一次拿到配置：缺哪一项就直接停在哪一页，省得员工自己找
     if (!tabDecided) {
       tabDecided = true
-      tab.value = !cfg.employee_name || !cfg.server_url || !cfg.api_key ? 'account' : 'templates'
+      // 默认的 127.0.0.1 不算填过服务器地址（见 utils/validate）
+      tab.value =
+        !cfg.employee_name || !isServerUrlConfigured(cfg.server_url) || !cfg.api_key
+          ? 'account'
+          : 'templates'
     }
   },
   { immediate: true },
@@ -276,7 +280,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
         有未保存的改动
         <span style="opacity: 0.75">· <kbd>Ctrl</kbd> <kbd>S</kbd></span>
       </span>
-      <button class="btn sm" style="width: auto; padding: 7px 16px" :disabled="saving" @click="save">
+      <button class="btn sm" style="padding: 7px 16px" :disabled="saving" @click="save">
         {{ saving ? '保存中…' : '保存设置' }}
       </button>
     </div>

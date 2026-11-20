@@ -77,8 +77,15 @@
     {% endif %}
   {% else %}
     <div class="empty">
-      <div class="empty-title">还没有操作记录</div>
-      <div>删除、恢复、导出 CSV、重推日报和登录都会记在这里</div>
+      {% if action %}
+        {# 带筛选时和页头「共 0 条」保持一致，不写"还没有操作记录"——不是没有，是没匹配上 #}
+        <div class="empty-title">当前筛选下共 0 条</div>
+        <div>动作「{{ labels.get(action, action) }}」没有匹配的操作日志</div>
+        <a class="btn ghost" href="{{ url_for('web.audit') }}">清除筛选，看全部日志</a>
+      {% else %}
+        <div class="empty-title">还没有操作记录</div>
+        <div>删除、恢复、导出 CSV、重推日报和登录都会记在这里</div>
+      {% endif %}
     </div>
   {% endif %}
 </div>

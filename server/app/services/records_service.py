@@ -20,6 +20,7 @@ from ..models import STATUS_FAILED, STATUS_SUCCESS, Record
 from ..overview import invalidate as invalidate_overview
 from ..search import LIKE_ESCAPE, like_contains
 from ..storage import delete_image, save_image
+from ..timeutil import business_now, business_today
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +36,7 @@ def parse_date(value: str | None, default: date) -> date:
 
 def resolve_range(start_raw: str | None, end_raw: str | None, days_back: int = 6) -> tuple[date, date]:
     """把起止字符串解析成 (start, end)，缺省近 N 天；start>end 时自动对调。"""
-    today = date.today()
+    today = business_today()
     start = parse_date(start_raw, today - timedelta(days=days_back))
     end = parse_date(end_raw, today)
     if start > end:
@@ -272,7 +273,7 @@ def _notify_failure(record) -> None:
         f"员工：{record.employee_name}｜模板：{record.template_name}\n"
         f"稿件：{record.author}/{record.title}\n"
         f"原因：{(record.error_message or '未知原因')[:80]}\n"
-        f"时间：{datetime.now():%H:%M}"
+        f"时间：{business_now():%H:%M}"
     )
 
     def _send() -> None:

@@ -82,7 +82,7 @@ def start_scheduler(app) -> None:
     from apscheduler.schedulers.background import BackgroundScheduler
     from apscheduler.triggers.cron import CronTrigger
 
-    from bot.qqbot_sender import config_problem
+    from bot.notifier import config_problem
     from bot.report import push_ops_alert, run_daily
     from bot.single_instance import warn_if_duplicate
     from server.app.config import Config
@@ -95,8 +95,8 @@ def start_scheduler(app) -> None:
         try:
             result = run_daily(app, push=True)
             logger.info("定时日报完成: %s", result["message"])
-            # 配了机器人却推送失败，必须让人知道——徽标在后台页里，没人会天天点开看。
-            # 没配机器人时不告警：那是"还没接"，不是故障，否则一台干净部署天天报红。
+            # 配了推送通道却推送失败，必须让人知道——徽标在后台页里，没人会天天点开看。
+            # 没配通道时不告警：那是"还没接"，不是故障，否则一台干净部署天天报红。
             if not config_problem(need_group=True) and not result["pushed"]:
                 push_ops_alert(
                     "定时日报未推送成功",
@@ -128,6 +128,24 @@ def start_scheduler(app) -> None:
             logger.exception("日报巡检执行失败")
             push_ops_alert("日报巡检异常", f"{type(e).__name__}: {e}"[:200], kind="patrol")
 
+    def retention_job() -> None:
+        """按保留期清理回收站记录与图片。"""
+        try:
+            with app.app_context():
+                from server.app.services.retention_service import purge_expired
+
+                result = purge_expired()
+                if result["records"]:
+                    logger.info(
+                        "回收站清理：%d 条记录 / %d 个图片文件（保留 %d 天）",
+                        result["records"],
+                        result["images"],
+                        result["days"],
+                    )
+        except Exception as e:  # noqa: BLE001
+            logger.exception("回收站清理失败")
+            push_ops_alert("回收站清理失败", f"{type(e).__name__}: {e}"[:200], kind="retention")
+
     _scheduler = BackgroundScheduler(timezone=Config.TZ)
     _scheduler.add_job(
         job,
@@ -155,6 +173,15 @@ def start_scheduler(app) -> None:
         misfire_grace_time=3600,
         coalesce=True,
     )
+    if Config.RETENTION_DAYS > 0:
+        _scheduler.add_job(
+            retention_job,
+            CronTrigger(hour=Config.RETENTION_HOUR, minute=Config.RETENTION_MINUTE),
+            id="retention_cleanup",
+            replace_existing=True,
+            misfire_grace_time=3600,
+            coalesce=True,
+        )
     _scheduler.start()
     logger.info(
         "调度器已启动：日报每天 %02d:%02d、终版巡检每天 %02d:%02d、夜间维护每天 %02d:%02d（%s）",

@@ -148,11 +148,9 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 
 <template>
   <div class="stack">
-    <!-- 整组用 margin:auto 垂直居中，而不是靠顶部堆放。
-         主窗只有 4 个元素，窗口一高就会在下面空出一大片；上下均分的留白
-         看起来是"排版"，堆在顶部则是"没画完"。
-         用 auto 外边距而不是 justify-content:center —— 后者在内容超出容器时
-         会把顶部裁掉（结果条 + 注意事项展开时就能触发），auto 会自然塌成 0。 -->
+    <!-- 整组从顶部往下排，不做垂直居中。
+         窗口会按内容自适应高度（autoFit + Rust set_main_height），
+         所以不需要靠 margin:auto 撑留白；居中反而会在矮窗口里裁掉顶部内容。 -->
     <div class="form-body">
       <!-- 模板 + 合作伙伴：选填字段同行各半宽，标签入框；占位符说明挂 tooltip -->
       <div class="row">

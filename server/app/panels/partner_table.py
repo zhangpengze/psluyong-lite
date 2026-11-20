@@ -24,6 +24,12 @@ _TABLE_HEAD = (
     "</tr></thead><tbody>"
 )
 
+# 行展开的开关放在首列：aria-expanded 属于真正的按钮，而不是 <tr>
+_CHEVRON = (
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+    'stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>'
+)
+
 
 def table_html(ov: dict, limit: int = 20) -> str:
     """伙伴明细表。limit=0 出全部；否则只出前 limit 家 + 「显示全部」按钮
@@ -37,9 +43,11 @@ def table_html(ov: dict, limit: int = 20) -> str:
     shown = partners if limit == 0 else partners[:limit]
     rows = []
     for i, p in enumerate(shown):
+        name = escape(p["name"])
         rows.append(
-            f'<tr class="partner-row" tabindex="0" data-idx="{i}" data-name="{escape(p["name"])}" aria-expanded="false">'
-            f'<td class="pname">{escape(p["name"])}</td>'
+            f'<tr class="partner-row" data-idx="{i}" data-name="{name}">'
+            f'<td class="pname"><button type="button" class="row-toggle" data-toggle-partner'
+            f' aria-expanded="false" aria-label="展开 {name} 的模板明细">{_CHEVRON}</button>{name}</td>'
             f'<td class="r num">{p["templates_used"]}</td>'
             f'<td class="r num">{_num(p["calls"])}</td>'
             f'<td class="share-cell"><div class="share-flex"><div class="bar-track"><div class="bar-fill" style="width: {p["share"]}%"></div></div>'

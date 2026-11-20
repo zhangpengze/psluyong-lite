@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import tempfile
@@ -18,9 +17,8 @@ os.environ.setdefault("ADMIN_PASSWORD", "admin-pass-123")
 os.environ["DATA_DIR"] = str(_TEST_DATA_DIR)
 os.environ["ENABLE_SCHEDULER"] = "0"
 os.environ["PSLUYONG_DATA_DIR"] = str(_TEST_DATA_DIR / "client")
-# 默认不接机器人：谁本机 .env 里配了真机器人，也不该让测试往群里发消息
-for _key in ("QQ_BOT_APPID", "QQ_BOT_SECRET", "QQ_BOT_GROUP_OPENID", "QQ_BOT_API_BASE"):
-    os.environ.pop(_key, None)
+# 默认不接任何推送通道：谁本机 .env 里配了真通道，也不该让测试往外发消息
+os.environ.pop("REPORT_SENDER", None)
 
 import pytest  # noqa: E402
 
@@ -121,110 +119,41 @@ def sample_image():
     return make
 
 
-# ---------- 官方 QQ 机器人假接口 ----------
-# 四个测试文件都要"配好机器人 + 不真发请求"，假响应放这里统一维护：
-# 各写一份的结果是——某份只回 {"status":"ok"}，于是新加的鉴权分支永远测不到，
-# 而用例照样全绿。
+# ---------- 假通知通道 ----------
+# 生产不内置任何通道（见 bot/notifier.py）；测试注册一个假通道，
+# 既能断言"发出去的文本"，又不需要真的联网。
 
 
-class Resp:
-    """假响应。body=None 时 .json() 抛异常，用来模拟"不是 JSON"。"""
+class FakeNotifier:
+    """记录所有出站文本；默认发送成功。`problem` 非空时模拟未配置。"""
 
-    def __init__(self, status_code: int = 200, body=None, text: str | None = None):
-        self.status_code = status_code
-        self.body = body
-        self.text = text if text is not None else (
-            json.dumps(body, ensure_ascii=False) if body is not None else ""
-        )
-
-    def json(self):
-        if self.body is None:
-            raise ValueError("Response is not JSON")
-        return self.body
-
-
-class FakeQqBot:
-    """按 URL 分流"取 access_token"和"发群消息"，并把发出去的东西原样记下来。
-
-    两个队列让用例能精确控制"第几次返回什么"：队列空了就一律成功。
-    """
+    name = "fake"
 
     def __init__(self):
-        self.token_calls = 0
-        self.urls: list[str] = []
-        self.sent: list[dict] = []
-        self.headers: list[dict] = []
-        self.token_queue: list[Resp] = []
-        self.send_queue: list[Resp] = []
-        self.token_raise: Exception | None = None
-        self.send_raise: Exception | None = None
+        self.texts: list[str] = []
+        self.calls: list[tuple[str, str | None, str]] = []
+        self.ok = True
+        self.message = "推送成功"
+        self.problem = ""
 
-    def post(self, url, json=None, headers=None, timeout=None):
-        self.urls.append(url)
-        if url.endswith("/app/getAppAccessToken"):
-            self.token_calls += 1
-            if self.token_raise is not None:
-                raise self.token_raise
-            if self.token_queue:
-                return self.token_queue.pop(0)
-            return Resp(200, {"access_token": "test-token", "expires_in": "7200"})
-        if self.send_raise is not None:
-            raise self.send_raise
-        self.sent.append(json or {})
-        self.headers.append(headers or {})
-        if self.send_queue:
-            return self.send_queue.pop(0)
-        return Resp(200, {"id": "MSG-1", "timestamp": "2026-10-24T18:00:00+08:00"})
+    def config_problem(self, need_group: bool = True) -> str:
+        return self.problem
 
-    # —— 造"下一次被拒"的便捷方法：不暴露 Resp，用例就不用 import 本模块 ——
-    def refuse(self, err_code: int, message: str = "", status: int = 200) -> None:
-        """下一次群发送被平台拒绝。默认 HTTP 200 + err_code：最容易漏判的形态。"""
-        self.send_queue.append(Resp(status, {"err_code": err_code, "message": message}))
-
-    def refuse_http(self, status: int, text: str = "") -> None:
-        """下一次群发送是 HTTP 层失败（4xx/5xx），body 是纯文本"""
-        self.send_queue.append(Resp(status, text=text or f"http {status}"))
-
-    def refuse_legacy(self, code: int, message: str = "") -> None:
-        """老版应答把失败码放在 code 里（不是 err_code），漏认就会假成功"""
-        self.send_queue.append(Resp(200, {"code": code, "message": message}))
-
-    def reply_html(self, status: int = 200, text: str = "<html>gateway</html>") -> None:
-        """回一个不是 JSON 的 body（反代错误页），.json() 会抛异常"""
-        self.send_queue.append(Resp(status, text=text))
-
-    def refuse_token(self, status: int = 401, err_code: int = 40013, message: str = "invalid appid") -> None:
-        self.token_queue.append(Resp(status, {"err_code": err_code, "message": message}))
-
-    @property
-    def texts(self) -> list[str]:
-        """每次群发送带过去的 content"""
-        return [m.get("content", "") for m in self.sent]
-
-    @property
-    def send_attempts(self) -> int:
-        """真正打到"发消息"接口的次数（不含取 token、不含被异常吞掉的）"""
-        return len([u for u in self.urls if u.endswith("/messages")])
+    def send_text(self, content, group_id=None, description="通知"):
+        self.calls.append((content, group_id, description))
+        if not self.ok:
+            return False, self.message
+        self.texts.append(content)
+        return True, self.message
 
 
 @pytest.fixture()
-def qqbot(monkeypatch):
-    """配好一套假官方机器人，并把 requests.post 换成假接口。
+def fake_notifier(monkeypatch):
+    """注册一个假通知通道并设为当前通道；用例结束后摘掉。"""
+    from bot import notifier
 
-    顺带把重试退避压成 0——不压的话每条"连不上"的用例要真睡 5+15 秒。
-    """
-    import requests as _requests
-
-    from bot import qqbot_sender
-    from server.app.config import Config
-
-    fake = FakeQqBot()
-    monkeypatch.setattr(_requests, "post", fake.post)
-    monkeypatch.setattr(Config, "QQ_BOT_APPID", "test-appid")
-    monkeypatch.setattr(Config, "QQ_BOT_SECRET", "test-secret")
-    monkeypatch.setattr(Config, "QQ_BOT_GROUP_OPENID", "GROUP_OPENID_TEST")
-    monkeypatch.setattr(Config, "QQ_BOT_API_BASE", "https://api.bot.qq.test")
-    monkeypatch.setattr(qqbot_sender, "PUSH_BACKOFF_S", (0, 0))
-    qqbot_sender.reset_token_cache()
+    fake = FakeNotifier()
+    notifier.register(fake)
+    monkeypatch.setattr(Config, "REPORT_SENDER", "fake")
     yield fake
-    qqbot_sender.reset_token_cache()
+    notifier._REGISTRY.pop("fake", None)

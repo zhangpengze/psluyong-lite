@@ -156,26 +156,37 @@ def test_stale_backup_is_warn(admin_client, clean_db, sys_dirs):
 # ---------- 日报推送分档 ----------
 
 def _configure_bot(monkeypatch) -> None:
-    """摆出"机器人已配好"：只配了这一项之外的用例都靠它"""
+    """摆出"推送通道已接好"：没单独覆盖的用例都靠它"""
+    from bot import notifier
     from server.app.config import Config
 
-    monkeypatch.setattr(Config, "QQ_BOT_APPID", "appid")
-    monkeypatch.setattr(Config, "QQ_BOT_SECRET", "secret")
-    monkeypatch.setattr(Config, "QQ_BOT_GROUP_OPENID", "GROUP_OPENID_TEST")
+    class _Sender:
+        name = "test"
+
+        def config_problem(self, need_group: bool = True) -> str:
+            return ""
+
+        def send_text(self, content, group_id=None, description="通知"):
+            return True, "ok"
+
+    monkeypatch.setattr(notifier, "_REGISTRY", {"test": _Sender()})
+    monkeypatch.setattr(Config, "REPORT_SENDER", "test")
 
 def test_report_off_when_bot_missing(admin_client, clean_db, sys_dirs, monkeypatch):
-    """没配机器人：灰色"未配置"并说明缺哪一项，不算故障。
+    """没接推送通道：灰色"未配置"并说明缺什么，不算故障。
 
     注意：load_dotenv 会把仓库根目录真实 .env 的值读回来，测试环境默认
-    「已配置」，所以这里必须显式置空才能测到未配置分支。
+    「已配置」，所以这里必须显式清空才能测到未配置分支。
     """
+    from bot import notifier
     from server.app.config import Config
 
-    monkeypatch.setattr(Config, "QQ_BOT_APPID", "")
+    monkeypatch.setattr(notifier, "_REGISTRY", {})
+    monkeypatch.setattr(Config, "REPORT_SENDER", "")
     rows = _rows(admin_client)
     assert rows["report"]["status"] == "off"
     assert "未配置" in rows["report"]["detail"]
-    assert "QQ_BOT_APPID" in rows["report"]["detail"], "灰点也要说清缺哪一项，否则运维得翻文档"
+    assert "推送通道" in rows["report"]["detail"], "灰点也要说清缺什么，否则运维得翻文档"
 
 
 def test_report_pushed_is_ok(admin_client, clean_db, sys_dirs, monkeypatch):

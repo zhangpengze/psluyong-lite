@@ -45,7 +45,9 @@ def test_records_page_clamps_out_of_range_page(admin_client, clean_db, app):
     _seed(app, 30)
     html = admin_client.get("/records?page=999").get_data(as_text=True)
     assert "2 / 2" in html, "越界页码没有被夹回最后一页"
-    assert "999" not in html
+    # 不能直接搜 "999"：静态资源版本号是文件 mtime（?v=1794499930），
+    # 位数里完全可能撞上 999，这种断言会在别人改前端时无故变红。
+    assert "999 / 2" not in html and "page=999" not in html, "越界页码仍出现在页头/链接里"
 
 
 def test_api_list_clamps_out_of_range_page(client, clean_db, app):

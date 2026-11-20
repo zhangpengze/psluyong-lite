@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { api, type ClientConfig, type PsInfo, type TemplateItem } from '../api/sidecar'
 import { useToast } from '../composables/useToast'
+import { useConfirm } from '../composables/useConfirm'
 import { isHttpUrl, isServerUrlConfigured, isWinAbsPath } from '../utils/validate'
 import AccountTab from './settings/AccountTab.vue'
 import TemplatesTab from './settings/TemplatesTab.vue'
@@ -19,6 +20,7 @@ const props = defineProps<{
 const emit = defineEmits<{ saved: [ClientConfig]; 'templates-changed': [] }>()
 
 const { toast } = useToast()
+const { confirmState } = useConfirm()
 
 function flash(text: string, type: 'success' | 'warning' | 'error' = 'success') {
   toast(text, type)
@@ -221,6 +223,8 @@ async function loadDiag() {
 }
 
 function onKeydown(e: KeyboardEvent) {
+  // 确认框开着时（如删模板）Ctrl+S 不该在遮罩后面偷偷保存
+  if (confirmState.value || e.repeat) return
   if (e.ctrlKey && e.key.toLowerCase() === 's') {
     e.preventDefault()
     save()

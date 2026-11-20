@@ -2,6 +2,7 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 import { api, type ClientConfig, type HistoryItem, type TemplateItem } from '../api/sidecar'
 import { useHistoryQuery } from '../composables/useHistoryQuery'
+import { useConfirm } from '../composables/useConfirm'
 import HistoryStates from './HistoryStates.vue'
 import HistoryTable from './HistoryTable.vue'
 import HistoryLightbox from './HistoryLightbox.vue'
@@ -56,6 +57,7 @@ const {
 
 /** 大图预览中的记录 */
 const viewing = ref<HistoryItem | null>(null)
+const { confirmState } = useConfirm()
 
 function openOutDir() {
   const dir = props.config?.output_dir
@@ -63,7 +65,10 @@ function openOutDir() {
 }
 
 function onLightboxKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape' && viewing.value) viewing.value = null
+  if (e.key !== 'Escape' || !viewing.value) return
+  // 确认框开着时 Esc 只关最上层（由确认框自己处理），别把灯箱一起带走
+  if (confirmState.value) return
+  viewing.value = null
 }
 
 onMounted(() => window.addEventListener('keydown', onLightboxKeydown))

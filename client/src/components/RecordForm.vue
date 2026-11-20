@@ -28,6 +28,7 @@ const author = ref('')
 const title = ref('')
 const statusRef = ref<InstanceType<typeof RecordTaskStatus> | null>(null)
 const authorInput = ref<HTMLInputElement | null>(null)
+const titleInput = ref<HTMLInputElement | null>(null)
 
 /**
  * 字数角标只在"快满了"的时候出现。
@@ -126,13 +127,17 @@ watch(busy, (v) => emit('busy-change', v))
  * 输入框内 Enter = 提交。
  * 输入法组合态（拼音选词按 Enter 上屏）必须跳过，否则标题还没输完就生成了一张图。
  * e.keyCode === 229 是部分输入法在组合期间的上报方式，一并挡掉。
+ *
+ * 只认作者框/标题框，不按「任意 INPUT」泛判：合作伙伴框带 datalist，
+ * 用键盘在候选里按 Enter 选定伙伴时不该被截胡去生成（会 preventDefault
+ * 掉候选、又提交一张没带伙伴的图）。
  */
 function onKeydown(e: KeyboardEvent) {
   if (e.key !== 'Enter' || e.ctrlKey || e.altKey || e.shiftKey) return
   if (e.isComposing || e.keyCode === 229) return
-  // 焦点在输入框里按回车 = 提交；焦点在按钮上时回车由按钮自己处理，避免双触发
+  // 焦点在按钮上时回车由按钮自己处理，避免双触发
   const el = e.target as HTMLElement | null
-  if (el && el.tagName === 'INPUT') {
+  if (el === authorInput.value || el === titleInput.value) {
     e.preventDefault()
     task.submit()
   }
@@ -182,6 +187,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 
       <div class="ctl-wrap">
         <input
+          ref="titleInput"
           v-model="title"
           class="ctl"
           type="text"

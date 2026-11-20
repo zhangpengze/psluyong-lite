@@ -122,23 +122,19 @@ const tplHint = computed(() =>
 // 生成中关窗要拦一下：把忙碌状态同步给外壳（App 再转给 Rust）
 watch(busy, (v) => emit('busy-change', v))
 
-/** Enter 直接提交（输入框内）；Ctrl+Enter 全局提交 */
+/**
+ * 输入框内 Enter = 提交。
+ * 输入法组合态（拼音选词按 Enter 上屏）必须跳过，否则标题还没输完就生成了一张图。
+ * e.keyCode === 229 是部分输入法在组合期间的上报方式，一并挡掉。
+ */
 function onKeydown(e: KeyboardEvent) {
-  if (e.ctrlKey && e.key === 'Enter') {
-    e.preventDefault()
-    // 配置没配完时 Ctrl+Enter 也是"我现在就要生成"的意思：
-    // 直接带去设置，比按下去毫无反应好
-    if (needSetup.value) emit('need-settings')
-    else task.submit()
-    return
-  }
+  if (e.key !== 'Enter' || e.ctrlKey || e.altKey || e.shiftKey) return
+  if (e.isComposing || e.keyCode === 229) return
   // 焦点在输入框里按回车 = 提交；焦点在按钮上时回车由按钮自己处理，避免双触发
-  if (e.key === 'Enter' && !e.ctrlKey && !e.altKey && !e.shiftKey) {
-    const el = e.target as HTMLElement | null
-    if (el && el.tagName === 'INPUT') {
-      e.preventDefault()
-      task.submit()
-    }
+  const el = e.target as HTMLElement | null
+  if (el && el.tagName === 'INPUT') {
+    e.preventDefault()
+    task.submit()
   }
 }
 
@@ -238,7 +234,6 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
               <path d="M5 2.5l7 4.2-7 4.2v-8.4z" fill="currentColor" />
             </svg>
             生成录用图
-            <kbd>Ctrl ↵</kbd>
           </span>
           <span v-else-if="cancelVisible" class="btn-label">
             <svg viewBox="0 0 16 16" width="11" height="11">

@@ -48,11 +48,6 @@ export async function openWindow(kind: 'history' | 'settings', x = -1, y = -1): 
   await tg()?.core.invoke('open_aux_window', { kind, x, y })
 }
 
-/** 隐藏主窗（Esc 用；托盘显隐走 Rust 自己处理） */
-export async function hideMainWindow(): Promise<void> {
-  await tg()?.core.invoke('hide_main_window')
-}
-
 /**
  * 主窗高度自适应：宽度不变，只改高（逻辑像素）。
  * 内容比窗口矮就缩，比窗口高就长——迷你窗不该留一大片死白。

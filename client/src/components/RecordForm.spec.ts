@@ -51,13 +51,13 @@ describe('RecordForm（拆分后）', () => {
     }, { timeout: 3000 })
   })
 
-  it('状态条已独立成 RecordTaskStatus；键帽仍是文本 ↵（功能图标全为内联 SVG）', () => {
+  it('状态条已独立成 RecordTaskStatus；主按钮不再挂快捷键键帽', () => {
     wrapper = mount(RecordForm, {
       props: { config: null, templates: [], partners: [], ready: true },
     })
     expect(wrapper.findComponent(RecordTaskStatus).exists()).toBe(true)
     // 未生成时结果条不渲染
     expect(wrapper.find('.rbar').exists()).toBe(false)
-    expect(wrapper.find('button.btn kbd').text()).toBe('Ctrl ↵')
+    expect(wrapper.find('button.btn kbd').exists()).toBe(false)
   })
 })

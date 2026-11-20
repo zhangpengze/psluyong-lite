@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import type { ClientConfig } from './api/sidecar'
 import {
   broadcastEvent,
   forceQuit,
   hasTauri,
-  hideMainWindow,
   listenAppEvent,
   listenCloseWhileBusy,
   setGenerating,
@@ -153,13 +152,6 @@ async function retryBoot() {
   if (ready) await startAfterReady()
 }
 
-/** Esc 隐藏主窗：迷你工具的快速唤出/隐藏，像输入法一样 */
-function onKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape' && route.value === 'main' && hasTauri()) {
-    hideMainWindow().catch(() => {})
-  }
-}
-
 /** 托盘气泡：在线状态 + 今日进度 + 待补传，不开窗也知道全局 */
 watch([serverOk, pending, todayCount], () => {
   if (!hasTauri()) return
@@ -170,8 +162,6 @@ watch([serverOk, pending, todayCount], () => {
 
 onMounted(async () => {
   // hash 驱动路由由 useHashRoute 监听；这里只负责启动链路
-  window.addEventListener('keydown', onKeydown)
-
   booting.value = true
   const ready = await waitForSidecar()
   booting.value = false
@@ -179,8 +169,6 @@ onMounted(async () => {
 
   await startAfterReady()
 })
-
-onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 </script>
 
 <template>

@@ -251,12 +251,6 @@ fn restore_window_rect(window: WebviewWindow, x: i32, y: i32) -> Result<(), Stri
     restore_rect_checked(&window, x, y)
 }
 
-/// 隐藏主窗（Esc 键 / 托盘都用它）
-#[tauri::command]
-fn hide_main_window(window: WebviewWindow) -> Result<(), String> {
-    window.hide().map_err(|e| e.to_string())
-}
-
 /// 主窗按内容自适应高度（宽度不动）。
 ///
 /// 迷你主窗只有「模板+合作伙伴 / 作者 / 标题 / 生成按钮」四行，高度写死必然
@@ -1053,7 +1047,6 @@ pub fn run() {
             dock_main_nearest,
             check_auto_dock,
             open_aux_window,
-            hide_main_window,
             set_main_height,
             set_close_to_tray,
             set_tray_tooltip,

@@ -235,3 +235,63 @@ describe('useExportTask · 上传结局如实提示（不再一律说"自动补�
     expect(msg).toContain('不会自动补传')
   })
 })
+
+describe('useExportTask · 轮询失败不立即定性', () => {
+  beforeEach(() => {
+    mocks.exportImage.mockReset()
+    mocks.exportStatus.mockReset()
+    mocks.saveConfig.mockReset()
+    mocks.toast.mockReset()
+    mocks.exportImage.mockResolvedValue({ ok: true, task_id: 'task-1', state: 'started' })
+    mocks.saveConfig.mockResolvedValue({ ok: true, config: {} })
+    vi.useFakeTimers()
+  })
+
+  /** 让 submit 走到第一次轮询、并把失败后的重试定时器挂上 */
+  async function settleMicrotasks() {
+    for (let i = 0; i < 5; i++) await Promise.resolve()
+  }
+
+  it('状态查询失败一次后恢复：结果仍按真实终态算，不会判成生成失败', async () => {
+    mocks.exportStatus.mockRejectedValueOnce(new Error('本地服务正在重启'))
+    mocks.exportStatus.mockResolvedValue(okResult())
+    const { opts } = makeOpts()
+    const task = mountTask(opts)
+
+    const done = task.submit()
+    await settleMicrotasks()
+    expect(mocks.exportStatus).toHaveBeenCalledTimes(1)
+    // 15 秒过去了：容错窗口内一直在重试，没有提前落结论
+    await vi.advanceTimersByTimeAsync(15_000)
+    await done
+
+    expect(task.result.value?.ok).toBe(true)
+    expect(mocks.exportStatus).toHaveBeenCalledTimes(2)
+    vi.useRealTimers()
+  })
+
+  it('连续失败超过容错才定性，文案是「结果未知、去输出目录确认」而不是「生成失败」', async () => {
+    mocks.exportStatus.mockRejectedValue(new Error('Failed to fetch'))
+    const { opts } = makeOpts()
+    const task = mountTask(opts)
+
+    const done = task.submit()
+    await settleMicrotasks()
+    await vi.advanceTimersByTimeAsync(9_000)
+    // 9 秒还没到 10 秒容错：仍在等，不落结论
+    expect(task.result.value).toBeNull()
+    expect(task.busy.value).toBe(true)
+
+    await vi.advanceTimersByTimeAsync(3_000)
+    await done
+    const res = task.result.value
+    expect(res?.ok).toBe(false)
+    if (!res || res.ok) throw new Error('应当落成失败结果')
+    expect(res.error).toContain('输出目录')
+    expect(res.error).not.toContain('生成失败')
+    // 图可能已经出了：绝不能去写"上次组合"，也不能提示成功
+    expect(mocks.saveConfig).not.toHaveBeenCalled()
+    expect(mocks.toast).not.toHaveBeenCalled()
+    vi.useRealTimers()
+  })
+})

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import date
 
+import pytest
+
 from tests.conftest import API_KEY, post_login
 
 AUTH = {"X-API-Key": API_KEY}
@@ -369,6 +371,62 @@ def test_failed_then_retry_backfills_same_record(client, clean_db, sample_image)
     listing = client.get("/api/v1/records", headers=AUTH).get_json()
     assert listing["total"] == 1
     assert listing["items"][0]["status"] == "success"
+
+
+def test_backfill_keeps_old_image_when_commit_fails(app, client, clean_db, sample_image):
+    """回填失败记录时，旧图要等提交成功才删。
+
+    原来在提交前就删：提交若因锁超时/磁盘满失败，旧图已经没了，
+    库里那条记录却还指着它——后台点开是裂图，而且无从恢复。
+    """
+    from sqlalchemy import event
+    from sqlalchemy.exc import OperationalError
+    from sqlalchemy.orm import Session
+
+    from server.app.models import Record
+    from server.app.storage import resolve_image_path
+
+    failed = _submit(client, sample_image, status="failed", error_message="PS 未运行")
+    assert failed.status_code == 201
+    with app.app_context():
+        rec = Record.query.one()
+        old_image, old_thumb = resolve_image_path(rec.image_path), resolve_image_path(rec.thumb_path)
+        assert old_image and old_image.exists(), "失败记录本来就带图，否则这个用例测不到东西"
+
+    def files() -> set:
+        # 目录按日期分层，同一天其它用例的图也在这里：只跟快照比，不假设目录是空的
+        return {p.name for p in old_image.parent.iterdir()}
+
+    before = files()
+    fired: list = []
+
+    def fail_once(_session):
+        if not fired:
+            fired.append(1)
+            raise OperationalError("INSERT", {}, Exception("database is locked"))
+
+    event.listen(Session, "before_commit", fail_once)
+    try:
+        with pytest.raises(OperationalError):
+            _submit(client, sample_image)  # 修好 PS 后重试同一篇 → 回填
+    finally:
+        event.remove(Session, "before_commit", fail_once)
+    assert fired, "提交根本没有走到失败点，用例是假绿"
+
+    assert old_image.exists(), "提交失败了，旧图不该被删"
+    assert files() == before, "刚落盘的新图没人引用：必须清掉，否则是一张永远删不掉的孤儿图"
+    with app.app_context():
+        rec = Record.query.one()
+        assert rec.status == "failed" and resolve_image_path(rec.image_path) == old_image
+
+    # 下一次正常提交：回填成功，这时旧图才被删
+    assert _submit(client, sample_image).status_code == 201
+    assert not old_image.exists()
+    with app.app_context():
+        rec = Record.query.one()
+        new_image = resolve_image_path(rec.image_path)
+        assert rec.status == "success" and new_image.exists() and new_image != old_image
+    assert files() == (before - {old_image.name, old_thumb.name}) | {new_image.name, new_image.with_name(new_image.stem + "_thumb.jpg").name}
 
 
 def test_repeated_failure_keeps_one_row(client, clean_db, sample_image):

@@ -51,6 +51,39 @@ describe('RecordForm（拆分后）', () => {
     }, { timeout: 3000 })
   })
 
+  it('配置齐、模板确实为空时主按钮变「去上传模板」，点击发 need-settings', async () => {
+    wrapper = mount(RecordForm, {
+      props: {
+        config: null,
+        templates: [],
+        partners: [],
+        ready: true,
+        templatesLoaded: true,
+      },
+    })
+    const btn = wrapper.get('button.btn')
+    expect(btn.text()).toContain('去上传模板')
+    expect(btn.attributes('disabled')).toBeUndefined()
+    expect(btn.attributes('title')).toContain('还没有模板')
+    await btn.trigger('click')
+    expect(wrapper.emitted('need-settings')).toHaveLength(1)
+  })
+
+  it('模板还没拉到时不会误报"没有模板"：仍显示生成按钮且禁用', () => {
+    wrapper = mount(RecordForm, {
+      props: {
+        config: null,
+        templates: [],
+        partners: [],
+        ready: true,
+        templatesLoaded: false,
+      },
+    })
+    const btn = wrapper.get('button.btn')
+    expect(btn.text()).toContain('生成录用图')
+    expect(btn.attributes('disabled')).toBeDefined()
+  })
+
   it('状态条已独立成 RecordTaskStatus；主按钮不再挂快捷键键帽', () => {
     wrapper = mount(RecordForm, {
       props: { config: null, templates: [], partners: [], ready: true },

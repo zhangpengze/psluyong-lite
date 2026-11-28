@@ -261,7 +261,7 @@ def test_cache_hit_then_invalidate_on_create(client, clean_db, app):
     with app.app_context():
         start, end, label, preset = parse_range({"range": "today"})
         first = get_overview(start, end, label, preset)
-        assert get_overview(start, end, label, preset) is first  # 15 秒内命中同一对象
+        assert get_overview(start, end, label, preset) is first  # 有效期内命中同一对象
 
     resp = client.post(
         "/api/v1/records",

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { api, type ClientConfig, type PsInfo } from '../../api/sidecar'
+import { hasTauri, pickFolder } from '../../api/windowCtl'
 import { useToast } from '../../composables/useToast'
 import { copyText } from '../../utils/clipboard'
 import { isWinAbsPath } from '../../utils/validate'
@@ -51,6 +52,30 @@ async function redetect() {
     flash('识别失败，请重试', 'error')
   } finally {
     detecting.value = false
+  }
+}
+
+/** 正在弹「选择文件夹」对话框的字段：防止连点弹出两个框 */
+const picking = ref<'' | 'output_dir' | 'template_dir'>('')
+
+/**
+ * 系统「选择文件夹」：选完直接回填输入框。
+ * 取消（返回 null）就什么都不改；标脏和保存仍走原来的逻辑。
+ */
+async function chooseDir(field: 'output_dir' | 'template_dir') {
+  if (!hasTauri()) {
+    flash('请在桌面客户端里选择文件夹', 'warning')
+    return
+  }
+  picking.value = field
+  try {
+    const dir = await pickFolder(
+      field === 'output_dir' ? '选择输出目录' : '选择模板目录',
+      props.form[field],
+    )
+    if (dir) props.form[field] = dir
+  } finally {
+    picking.value = ''
   }
 }
 
@@ -143,24 +168,34 @@ async function saveDiagBundle() {
   </div>
   <div class="field">
     <label>输出目录</label>
-    <input v-model="form.output_dir" type="text" aria-label="输出目录" data-focus-field="output_dir" placeholder="D:\期刊录用" :class="{ 'input-error': !outputDirOk }" />
+    <div class="row center">
+      <input v-model="form.output_dir" type="text" aria-label="输出目录" data-focus-field="output_dir" placeholder="D:\期刊录用" :class="{ 'input-error': !outputDirOk }" />
+      <button type="button" class="btn ghost sm" style="flex: 0 0 auto; white-space: nowrap" :disabled="picking === 'output_dir'" @click="chooseDir('output_dir')">
+        {{ picking === 'output_dir' ? '选择中…' : '选择…' }}
+      </button>
+    </div>
     <div v-if="!outputDirOk" class="hint error">不是完整路径，应以盘符（如 D:\）开头；相对路径会导致导出失败</div>
     <div v-else class="hint">生成的成品图片保存在这里，修改后对下次生成生效</div>
   </div>
   <div class="field">
     <label>模板目录</label>
-    <input v-model="form.template_dir" type="text" aria-label="模板目录" data-focus-field="template_dir" placeholder="留空则用默认目录" :class="{ 'input-error': !templateDirOk }" />
+    <div class="row center">
+      <input v-model="form.template_dir" type="text" aria-label="模板目录" data-focus-field="template_dir" placeholder="留空则用默认目录" :class="{ 'input-error': !templateDirOk }" />
+      <button type="button" class="btn ghost sm" style="flex: 0 0 auto; white-space: nowrap" :disabled="picking === 'template_dir'" @click="chooseDir('template_dir')">
+        {{ picking === 'template_dir' ? '选择中…' : '选择…' }}
+      </button>
+    </div>
     <div v-if="!templateDirOk" class="hint error">不是完整路径，应以盘符（如 D:\）开头</div>
     <div v-else class="hint">一般不用改；要放共享盘统一更新时再改</div>
   </div>
   <div class="row">
     <div class="field">
       <label>作者占位文字</label>
-      <input v-model="form.author_placeholder" type="text" aria-label="作者占位文字" placeholder="{{ '{{作者}}' }}" />
+      <input v-model="form.author_placeholder" type="text" aria-label="作者占位文字" :placeholder="'{{作者}}'" />
     </div>
     <div class="field">
       <label>标题占位文字</label>
-      <input v-model="form.title_placeholder" type="text" aria-label="标题占位文字" placeholder="{{ '{{标题}}' }}" />
+      <input v-model="form.title_placeholder" type="text" aria-label="标题占位文字" :placeholder="'{{标题}}'" />
     </div>
   </div>
   <div class="hint">PS 模板里代表作者/标题的那两段文字，生成时会自动替换</div>

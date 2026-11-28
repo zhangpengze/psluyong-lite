@@ -12,15 +12,15 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import distinct, func
 
 from ..config import Config
 from ..db import db
-from ..models import STATUS_FAILED, Record
+from ..models import Record
+from ..services.stats_service import totals, trend_series
 from ..status import system_status
-from ..timeutil import business_today
+from ..timeutil import business_today, display_tz
 
 # 伙伴活跃度口径：按"今天 - 最近一次调用"的天数分档
 ACTIVE_MAX_DAYS = 7
@@ -28,25 +28,6 @@ WARNING_MAX_DAYS = 14
 STATUS_LABELS = {"active": "活跃", "warning": "预警", "dormant": "停用"}
 
 CALLS_DEFINITION = "is_deleted=0 的全部记录（含失败）"
-
-
-def _display_tz():
-    try:
-        return ZoneInfo(Config.TZ)
-    except Exception:  # noqa: BLE001 - 缺 tzdata 时退回服务器本地时间
-        return None
-
-
-def _totals(start: date, end: date) -> tuple[int, int]:
-    """区间内的 (总记录数, 失败数)"""
-    base = db.session.query(func.count(Record.id)).filter(
-        Record.is_deleted.is_(False),
-        Record.work_date >= start,
-        Record.work_date <= end,
-    )
-    total = base.scalar() or 0
-    failed = base.filter(Record.status == STATUS_FAILED).scalar() or 0
-    return total, failed
 
 
 def _activity_status(last_active: date | None, today: date) -> str:
@@ -86,30 +67,17 @@ def _latest_record_text(latest_at: datetime | None, tz) -> str:
 
 def build_overview(start: date, end: date, label: str, preset: str) -> dict:
     today = business_today()
-    total, failed = _totals(start, end)
+    # 汇总与趋势只有一份实现（services/stats_service）：日报、接口、看板口径不许各算各的
+    stats = totals(start, end)
+    total, failed = stats["total"], stats["failed"]
 
     # 环比参照：长度相同、紧邻的前一个区间
     days = (end - start).days + 1
     prev_end = start - timedelta(days=1)
-    prev_total, _prev_failed = _totals(prev_end - timedelta(days=days - 1), prev_end)
+    prev_total = totals(prev_end - timedelta(days=days - 1), prev_end)["total"]
 
     # 趋势：按天补零，中间没数据的日子也要占位，图才连续
-    trend_rows = (
-        db.session.query(Record.work_date, func.count(Record.id))
-        .filter(
-            Record.is_deleted.is_(False),
-            Record.work_date >= start,
-            Record.work_date <= end,
-        )
-        .group_by(Record.work_date)
-        .all()
-    )
-    counted = {d: c for d, c in trend_rows}
-    series = []
-    cursor = start
-    while cursor <= end:
-        series.append({"date": cursor.isoformat(), "count": counted.get(cursor, 0)})
-        cursor += timedelta(days=1)
+    series = trend_series(start, end)
     peak = max(series, key=lambda p: p["count"])
 
     # 合作伙伴 × 模板：一次分组拿齐两级明细。
@@ -201,7 +169,7 @@ def build_overview(start: date, end: date, label: str, preset: str) -> dict:
     partner_list.sort(key=lambda p: (-p["calls"], p["name"]))
 
     new_partners = sum(1 for seen in first_seen.values() if start <= seen <= end)
-    tz = _display_tz()
+    tz = display_tz()
     now = datetime.now(tz) if tz else datetime.now()
     latest_at = (
         db.session.query(func.max(Record.created_at))

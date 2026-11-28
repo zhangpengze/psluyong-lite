@@ -112,6 +112,11 @@ def create_backup(db_path: Path, backup_dir: Path, keep: int) -> Path:
                 shutil.copyfileobj(raw, gz, length=1024 * 1024)
             # 备份必须能过完整性校验才算成功，否则等于留了个坏库当"保险"
             _verify_archive(final_path)
+        except BaseException:
+            # 校验不过/写到一半失败：坏档必须删掉。留着的话它按 mtime 是"最新的一份"，
+            # 仪表盘会拿它当"最后备份时间"亮绿点，真要恢复时才发现是坏的。
+            final_path.unlink(missing_ok=True)
+            raise
         finally:
             tmp_path.unlink(missing_ok=True)
 

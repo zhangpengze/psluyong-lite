@@ -27,14 +27,21 @@ def data_dir(tmp_path, monkeypatch):
         "\n".join(f"第 {i} 行日志" for i in range(600)), encoding="utf-8"
     )
     (root / "logs" / "worker.log").write_text("worker 一行", encoding="utf-8")
-    (root / "logs" / "crash-20261024-120000.txt").write_text("崩溃现场", encoding="utf-8")
+    # 没有任何代码往 logs/ 写 crash-*.txt；真实的崩溃现场在任务目录里（worker.py）
+    (root / "logs" / "crash-20261024-120000.txt").write_text("放错位置的旧文件", encoding="utf-8")
 
     for i in range(8):  # 8 个任务，包里只该带最近 5 个
         task = root / "executions" / f"20261024120{i}00-ab{i}"
         task.mkdir()
         (task / "params.json").write_text(json.dumps({"author": "李四"}), encoding="utf-8")
         (task / "status.json").write_text(json.dumps({"state": "done"}), encoding="utf-8")
+        # 正常结束的任务 crash.log 是空文件
+        (task / "crash.log").write_text("", encoding="utf-8")
     (root / "executions" / "20261024120700-ab7" / "result.json").write_text("{}", encoding="utf-8")
+    # 最近一次是硬崩溃：faulthandler 留下了现场
+    (root / "executions" / "20261024120700-ab7" / "crash.log").write_text(
+        "Fatal Python error: access violation\n", encoding="utf-8"
+    )
 
     monkeypatch.setattr(diagnostics, "app_data_dir", lambda: root)
     monkeypatch.setattr(
@@ -64,7 +71,22 @@ def test_bundle_contains_every_material(data_dir, tmp_path):
     for required in ("meta.json", "config.sanitized.json", "server_health.json"):
         assert required in names, f"缺 {required}，运维就得回头再要一次"
     assert "logs/sidecar.log" in names and "logs/worker.log" in names
-    assert "logs/crash-20261024-120000.txt" in names
+
+
+def test_crash_scene_is_bundled_from_the_task_dir(data_dir, tmp_path):
+    """PS 硬崩溃的现场必须进包。
+
+    以前找的是 logs/crash-*.txt——没有任何代码往那儿写，真实的现场在
+    executions/<id>/crash.log，于是一直没被打包，运维拿到的包里永远没有崩溃信息。
+    """
+    bundle = diagnostics.build_bundle(None, out_dir=tmp_path)
+    names = _names(bundle)
+
+    assert "executions/20261024120700-ab7/crash.log" in names
+    assert "access violation" in _read(bundle, "executions/20261024120700-ab7/crash.log")
+    # 正常结束的任务 crash.log 是空的：不打包，免得包里全是空文件
+    assert "executions/20261024120600-ab6/crash.log" not in names
+    assert not any(n.startswith("logs/crash-") for n in names)
 
 
 def test_api_key_is_masked(data_dir, tmp_path):

@@ -29,6 +29,8 @@ export function useSidecarStatus(opts: SidecarStatusOptions) {
 
   const cfg = ref<ClientConfig | null>(null)
   const templates = ref<TemplateItem[]>([])
+  /** 模板列表是否成功拉取过：区分"还没拉到"和"确实一个都没有" */
+  const templatesLoaded = ref(false)
   const partners = ref<string[]>([])
   const serverOk = ref(false)
   /** 本机 Photoshop 的自动识别结果（sidecar /status 带下来） */
@@ -48,7 +50,7 @@ export function useSidecarStatus(opts: SidecarStatusOptions) {
   const unsynced = ref(0)
   const unsyncedHint =
     '这几次生成的图片还在本机输出目录里，但记录没能自动上报。' +
-    '软件会继续重试；一直这样请把「设置 → 关于」里的日志发给管理员。'
+    '软件会继续重试；一直这样请把「设置 → 高级」里的日志发给管理员。'
   /**
    * 配置受阻的说明文案：员工改对 API Key / 服务器地址后，这些记录会自动补传。
    * 放在这里而不是 App.vue——文案依赖的就是上面这四个 ref，散在视图里迟早不同步。
@@ -124,8 +126,10 @@ export function useSidecarStatus(opts: SidecarStatusOptions) {
   async function refreshTemplates() {
     try {
       const res = await api.templates()
-      if (res.ok) templates.value = res.items
-      else loadError.value = res.error || '获取模板失败'
+      if (res.ok) {
+        templates.value = res.items
+        templatesLoaded.value = true
+      } else loadError.value = res.error || '获取模板失败'
     } catch (e) {
       loadError.value = e instanceof Error ? e.message : '获取模板失败'
     }
@@ -230,6 +234,7 @@ export function useSidecarStatus(opts: SidecarStatusOptions) {
   return {
     cfg,
     templates,
+    templatesLoaded,
     partners,
     serverOk,
     ps,

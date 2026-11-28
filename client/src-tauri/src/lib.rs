@@ -468,6 +468,11 @@ fn undock_window(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
 /// 已贴边 / 刚取消贴边 / 最大化 都不判；取最靠近且 24px 内的一缘贴上。
 #[tauri::command]
 fn check_auto_dock(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+    // 自动贴边只服务于主窗：记录窗 / 设置窗被吸到屏边藏成一条窄缝后，
+    // 窗里的按钮就再也点不到了（前端也已只在主窗挂 tauri://move，这里是兜底）。
+    if window.label() != "main" {
+        return Ok(());
+    }
     if window.is_maximized().unwrap_or(false) {
         return Ok(());
     }
@@ -635,9 +640,39 @@ fn dock_loop(
 
 /// 打开（或聚焦）辅助窗口。主窗会临时让出置顶——辅助窗是要操作的，
 /// 被迷你窗压住没法用；辅助窗关闭时按 TopPref 恢复。
+///
+/// **必须是 async**：同步命令由 Tauri 在主线程执行，而 `build()` 要等主线程的
+/// 消息循环把 WebView2 控制器创建完——主线程被自己堵住就会死锁：窗口只建出
+/// HWND 却不显示，之后主窗所有 invoke（置顶/记录/设置）全部没响应。
+/// 这正是员工看到的"有些按钮点了没反应"。async 让它在运行时线程上等，主线程
+/// 正常泵消息，窗口才能起来。
 #[tauri::command]
-fn open_aux_window(app: AppHandle, kind: String, x: i32, y: i32) -> Result<(), String> {
+async fn open_aux_window(app: AppHandle, kind: String, x: i32, y: i32) -> Result<(), String> {
     open_aux_impl(&app, &kind, x, y)
+}
+
+/// 弹系统「选择文件夹」对话框，返回选中的绝对路径；取消返回 None。
+///
+/// **必须是 async**：同步命令跑在主线程，rfd 的模态循环会一直占着主线程，
+/// 和开辅助窗那次死锁同源。挂到调用它的窗口上，避免对话框被应用挡在后面。
+#[tauri::command]
+async fn pick_folder(
+    window: WebviewWindow,
+    title: String,
+    initial: String,
+) -> Result<Option<String>, String> {
+    let mut dialog = rfd::FileDialog::new().set_parent(&window);
+    if !title.trim().is_empty() {
+        dialog = dialog.set_title(title.trim());
+    }
+    let start = initial.trim();
+    if !start.is_empty() {
+        let p = std::path::PathBuf::from(start);
+        if p.is_dir() {
+            dialog = dialog.set_directory(&p);
+        }
+    }
+    Ok(dialog.pick_folder().map(|p| p.to_string_lossy().to_string()))
 }
 
 fn open_aux_impl(app: &AppHandle, kind: &str, x: i32, y: i32) -> Result<(), String> {
@@ -764,11 +799,19 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "toggle" => toggle_main_window(app),
+            // 托盘菜单回调也在主线程：开窗同样要挪到别的线程，否则会和
+            // open_aux_window 一样把主线程卡在 WebView2 创建上
             "history" => {
-                let _ = open_aux_impl(app, "history", -1, -1);
+                let app = app.clone();
+                thread::spawn(move || {
+                    let _ = open_aux_impl(&app, "history", -1, -1);
+                });
             }
             "settings" => {
-                let _ = open_aux_impl(app, "settings", -1, -1);
+                let app = app.clone();
+                thread::spawn(move || {
+                    let _ = open_aux_impl(&app, "settings", -1, -1);
+                });
             }
             "quit" => app.exit(0),
             _ => {}
@@ -1076,6 +1119,7 @@ pub fn run() {
             dock_main_nearest,
             check_auto_dock,
             open_aux_window,
+            pick_folder,
             set_main_height,
             set_close_to_tray,
             set_tray_tooltip,

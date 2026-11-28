@@ -58,6 +58,28 @@
     return noop;
   }
 
+  /** 每个盒子最近一次写进去的片段：下次一样就不碰 DOM */
+  var lastHtml = {};
+
+  /**
+   * 原地替换一个盒子。
+   * 片段没变就不碰 DOM（重绘会把横向滚动位置归零，窄屏下表每 30 秒跳回最左）；
+   * 真变了也把 .table-wrap 的横向滚动位置接到新节点上。
+   * 比较用自己记的字符串而不是读回 innerHTML：浏览器/环境的序列化不保证逐字还原。
+   */
+  function swap(box, key, html) {
+    if (!box) return;
+    if (lastHtml[key] === html) return;
+    lastHtml[key] = html;
+    var wrap = box.querySelector('.table-wrap');
+    var left = wrap ? wrap.scrollLeft : 0;
+    box.innerHTML = html;
+    if (wrap && left) {
+      var next = box.querySelector('.table-wrap');
+      if (next) next.scrollLeft = left;
+    }
+  }
+
   function apply(data) {
     D.current = data;
     root.dataset.range = data.range.preset;
@@ -66,12 +88,12 @@
 
     var restoreFocus = captureFocusInBoxes();
 
-    if (boxes.kpi) boxes.kpi.innerHTML = data.html.kpi;
-    if (boxes.trend) boxes.trend.innerHTML = data.html.trend;
-    if (boxes.top) boxes.top.innerHTML = data.html.top;
-    if (boxes.table) boxes.table.innerHTML = data.html.table;
-    if (boxes.note) boxes.note.innerHTML = data.html.note;
-    if (boxes.status) boxes.status.innerHTML = data.html.status;
+    swap(boxes.kpi, 'kpi', data.html.kpi);
+    swap(boxes.trend, 'trend', data.html.trend);
+    swap(boxes.top, 'top', data.html.top);
+    swap(boxes.table, 'table', data.html.table);
+    swap(boxes.note, 'note', data.html.note);
+    swap(boxes.status, 'status', data.html.status);
 
     if (headRange) headRange.textContent = data.range.label;
     if (updatedAt) {

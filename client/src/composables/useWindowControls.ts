@@ -23,6 +23,7 @@ import {
   type DockSide,
 } from '../api/windowCtl'
 import type { Route } from './useHashRoute'
+import { useToast } from './useToast'
 
 interface WindowControlsOptions {
   /** 位置记忆 / 子窗坐标都要读配置 */
@@ -32,6 +33,7 @@ interface WindowControlsOptions {
 }
 
 export function useWindowControls(opts: WindowControlsOptions) {
+  const { toast } = useToast()
   const hasWindowCtl = ref(hasTauri())
   const pinned = ref(false)
   const docked = ref(false)
@@ -74,7 +76,8 @@ export function useWindowControls(opts: WindowControlsOptions) {
     }
     const x = kind === 'history' ? opts.cfg.value?.history_win_x ?? -1 : opts.cfg.value?.settings_win_x ?? -1
     const y = kind === 'history' ? opts.cfg.value?.history_win_y ?? -1 : opts.cfg.value?.settings_win_y ?? -1
-    openWindow(kind, x, y).catch(() => {})
+    // 开窗失败必须说出来：以前这里静默 catch，员工点了「记录 / 设置」看不到任何反应
+    openWindow(kind, x, y).catch(() => toast('窗口打开失败，请重试', 'error'))
   }
 
   /**
@@ -114,7 +117,10 @@ export function useWindowControls(opts: WindowControlsOptions) {
   }
 
   async function applyWindowPrefs(c: ClientConfig) {
-    if (!hasTauri()) return
+    // 只有主窗能应用：restore_window_rect 作用于"调用它的那个窗口"，记录窗/设置窗
+    // 调它就会被挪到主窗上次的坐标；set_main_always_on_top / set_main_dock 则会
+    // 把开辅助窗时"主窗让出置顶"撤掉。三个窗口各跑一份启动流程，这里必须拦。
+    if (!hasTauri() || opts.route.value !== 'main') return
     if (c.win_x >= 0) {
       // 先恢复上次的窗口位置；若贴边，dock 命令会再接管位置
       await restoreWindowRect(c.win_x, c.win_y).catch(() => {})
@@ -161,7 +167,10 @@ export function useWindowControls(opts: WindowControlsOptions) {
     })
     rectTimer = window.setInterval(rememberWindowRect, 10_000)
 
-    if (opts.cfg.value?.auto_dock !== false) {
+    // 自动贴边只属于主窗。记录窗 / 设置窗是普通工具窗，若也跟着 moved 去判定，
+    // 拖到屏边就会被吸走藏成一条窄缝，窗里的按钮再也点不到——这正是"点了没反应"。
+    // Rust 侧的 check_auto_dock 也加了同样的主窗兜底。
+    if (opts.route.value === 'main' && opts.cfg.value?.auto_dock !== false) {
       listenWindowMoved(() => {
         // 已贴边就别再自动贴：滑出/靠边会不断触发 moved，重复 checkAutoDock
         // 会把窗口在两条屏缘之间来回贴、来回抖，点都点不中

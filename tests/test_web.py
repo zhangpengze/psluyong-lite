@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import re
 from datetime import date, timedelta
+from pathlib import Path
 
 from tests.conftest import API_KEY, post_login
 
@@ -154,6 +155,40 @@ def test_delete_writes_audit_log(admin_client, admin_csrf, clean_db, app):
     page = admin_client.get("/audit").get_data(as_text=True)
     assert "删除记录" in page
     assert f"record:{record_id}" in page
+
+
+def test_audit_mutes_login_success_rows_only(admin_client, admin_csrf, clean_db, app):
+    """登录成功行整行弱化（row-mute）。
+
+    模板原来判断的动作名是 login_success，而登录时写进流水的是 login——
+    两边对不上，弱化从上线起就没生效过。
+    """
+    _seed(app, 1)
+    with app.app_context():
+        from server.app.models import Record
+
+        record_id = Record.query.first().id
+    assert admin_client.delete(f"/api/v1/records/{record_id}", headers=admin_csrf).status_code == 200
+
+    html = admin_client.get("/audit").get_data(as_text=True)
+    muted = re.findall(r'<tr class="row-mute">(.*?)</tr>', html, re.S)
+    assert any("audit-actor\">admin</td>" in block for block in muted), "登录成功行没有被弱化"
+    # 删除这类关键操作绝不能被一起弱化
+    assert not any(f"record:{record_id}" in block for block in muted)
+    assert f"record:{record_id}" in html
+
+
+def test_overview_cache_outlives_the_poll_interval():
+    """概览缓存的有效期必须长于页面轮询周期。
+
+    原来 15 秒缓存对 30 秒轮询：每次轮询到来时缓存早过期了，等于每次都
+    全量重算，注释里写的"多数轮询撞缓存"从来不成立。
+    """
+    static = Path(__file__).resolve().parents[1] / "server" / "app" / "web" / "static" / "dashboard.js"
+    poll_ms = int(re.search(r"var POLL_MS = (\d+)", static.read_text(encoding="utf-8")).group(1))
+    from server.app.overview import cache
+
+    assert cache._CACHE_TTL * 1000 > poll_ms
 
 
 def test_audit_page_filters_by_action(admin_client, clean_db):

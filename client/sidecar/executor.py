@@ -24,7 +24,7 @@ import uuid
 from pathlib import Path
 
 from . import parent_watch, task_paths
-from .timeout import HARD_TIMEOUT_S, should_abort, timeout_final  # noqa: F401
+from .timeout import HARD_TIMEOUT_S, crash_final, should_abort, timeout_final  # noqa: F401
 from .worker import read_json, write_json_atomic
 
 logger = logging.getLogger(__name__)
@@ -136,16 +136,8 @@ class Executor:
         # 进程退了却没有终态文件：崩溃（最典型是 PS 访问违例带走 worker）
         self._release(task_id)
         logger.error("worker 异常退出 task=%s exit=%s，结果未知", task_id, code)
-        return {
-            "state": "uncertain",
-            "finished": True,
-            "success": False,
-            "message": (
-                "生成过程异常中断，结果未知。请到输出目录确认图片是否已生成，"
-                f"然后重试（退出码 {code}）。"
-            ),
-            "warnings": [],
-        }
+        final = crash_final(code)
+        return {"state": "uncertain", "finished": True, **final}
 
     def running_task(self) -> str | None:
         """当前占用的任务 id（给 /status 展示"生成中"状态）"""
@@ -244,12 +236,21 @@ class Executor:
         for task_id, task in list(self._tasks.items()):
             popen: subprocess.Popen = task["popen"]
             task_dir: Path = task["dir"]
-            if popen.poll() is None:
+            code = popen.poll()
+            if code is None:
                 if should_abort(time.monotonic() - task["started"]):
                     self._abort_timeout(task_id, task)
                 continue
-            if read_json(task_dir / "status.json") is not None:
-                self._release(task_id)
+            if read_json(task_dir / "status.json") is None:
+                # 进程退了却没有终态：崩溃。原来这里不放锁——没人轮询时（员工关了窗口/
+                # 前端死了）busy 会永远挂着，之后每次生成都撞 409，只能重启软件。
+                # 和超时/取消同一个顺序：先落终态再放锁，之后来查的轮询读到的才是"结果未知"。
+                logger.error("worker 异常退出 task=%s exit=%s，结果未知", task_id, code)
+                try:
+                    write_json_atomic(task_dir / "status.json", crash_final(code))
+                except OSError as e:  # 磁盘满也要放锁，否则 reaper 线程会被异常带走
+                    logger.warning("崩溃终态写入失败 task=%s: %s", task_id, e)
+            self._release(task_id)
 
     def _spawn_worker(self, task_dir: Path) -> subprocess.Popen:
         env = os.environ.copy()

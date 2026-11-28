@@ -150,7 +150,12 @@ def register_history_routes(app: Flask, _client) -> None:
 
         export_dir = app_data_dir() / "exports"
         export_dir.mkdir(parents=True, exist_ok=True)
-        filename = f"我的记录_{start_d:%Y%m%d}_{end_d:%Y%m%d}.csv"
+        # 「全部」的起点是 2000-01-01 这个哨兵值，写进文件名会被当成 bug；
+        # 这种区间用「截至」表达，其余仍用真实起止日期
+        if start_d == HISTORY_ALL_START:
+            filename = f"我的记录_截至{end_d:%Y%m%d}.csv"
+        else:
+            filename = f"我的记录_{start_d:%Y%m%d}_{end_d:%Y%m%d}.csv"
         target = export_dir / filename
         target.write_bytes(content)
         return jsonify(

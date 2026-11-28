@@ -379,6 +379,39 @@ def test_sweep_aborts_hard_timeout_without_any_polling(tmp_path: Path):
         proc.wait(timeout=10)
 
 
+def test_sweep_releases_lock_when_worker_crashes_without_final_state(tmp_path: Path):
+    """worker 崩溃、没写终态、也没人轮询：busy 锁必须放掉。
+
+    原来 reaper 只在 status.json 存在时放锁——PS 访问违例带走 worker 后，
+    员工关了窗口就再也没人轮询，busy 永远挂着，之后每次生成都撞 409
+    「上一次生成还没结束」，只能重启软件。
+    """
+    ex = Executor()
+    task_id, proc = _stuck_task(ex, tmp_path)
+    task_dir: Path = ex._tasks[task_id]["dir"]
+    try:
+        proc.kill()  # 模拟硬崩溃：进程没了，status.json 也没写
+        proc.wait(timeout=10)
+        assert ex.running_task() == task_id, "没人轮询时锁确实还占着"
+
+        ex._sweep_once()
+
+        assert ex.running_task() is None, "崩溃的任务必须放锁"
+        final = read_json(task_dir / "status.json")
+        assert final["state"] == "uncertain" and final["success"] is False
+        # 放锁之后再来查，读到的必须是"结果未知"——unknown 会被上层当失败入库
+        assert ex.status(task_id)["state"] == "uncertain"
+
+        # 可以立刻开始下一次生成，不用重启软件
+        assert ex.start(_make_params(tmp_path)) != task_id
+    finally:
+        proc.kill()
+        proc.wait(timeout=10)
+        for task in ex._tasks.values():
+            task["popen"].kill()
+            task["popen"].wait(timeout=10)
+
+
 def test_sweep_leaves_fresh_task_alone(tmp_path: Path):
     """刚开始跑的任务不能被巡查误杀"""
     ex = Executor()

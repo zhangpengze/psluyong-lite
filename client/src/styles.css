@@ -1908,6 +1908,11 @@ button.link {
 }
 /* 计数右贴用 margin-left:auto（不放假 spacer）：筛选行折行时 spacer 会单独占一行，
    把计数顶到下行行首；auto 外边距无论是否折行都把计数压在该行最右 */
+/* 只在有筛选时出现：弱化成文字链接，放在计数左边，不和下拉抢注意力 */
+.rec-filters .rf-clear {
+  font-size: 11px;
+  white-space: nowrap;
+}
 .rec-filters .rf-count {
   margin-left: auto;
   font-size: 11px;

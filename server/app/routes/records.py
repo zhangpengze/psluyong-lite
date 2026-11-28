@@ -167,7 +167,13 @@ def export_records():
         start, end, limit=EXPORT_MAX_ROWS, **_read_filters()
     )
     truncated = total > len(rows)
-    body = records_csv.write_records_csv(rows)
+    note = (
+        f"注意：当前筛选共 {total} 条，受单次导出上限限制只导出了前 {len(rows)} 条，"
+        "较旧的记录未包含。请缩小日期区间后分批导出。"
+        if truncated
+        else ""
+    )
+    body = records_csv.write_records_csv(rows, note)
 
     filename = f"records_{params['start']:%Y%m%d}_{params['end']:%Y%m%d}.csv"
     logger.info(
@@ -191,7 +197,7 @@ def export_records():
     )
     headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
     if truncated:
-        # 前端读到这个头就弹提示，别让人拿半张表去对账
+        # 说明已写进 CSV 末尾；这个头留给程序调用方判断
         headers["X-Export-Truncated"] = "1"
         headers["X-Export-Total"] = str(total)
         headers["X-Export-Limit"] = str(EXPORT_MAX_ROWS)

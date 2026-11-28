@@ -14,6 +14,8 @@ const props = defineProps<{
   missing?: string[]
   /** 同一批项的完整说法，挂在按钮 title 上（按钮里放不下整句） */
   missingDetail?: string
+  /** 模板列表是否已拉取过：没拉过时不能把"空"当成"没有模板" */
+  templatesLoaded?: boolean
 }>()
 
 const emit = defineEmits<{ exported: []; 'busy-change': [boolean]; 'need-settings': [] }>()
@@ -92,6 +94,15 @@ const canSubmit = computed(
  */
 const needSetup = computed(() => !props.ready)
 
+/**
+ * 配置已齐、但一个模板都没有：下拉是禁用的，提示只写在禁用项里，
+ * 主按钮又会因为没选模板而禁用——界面上没有任何能通向设置的入口。
+ * 这里把主按钮切成「去上传模板」，和 needSetup 一样是"现在唯一该点的那一下"。
+ */
+const needTemplates = computed(
+  () => props.ready && props.templatesLoaded === true && props.templates.length === 0,
+)
+
 const setupLabel = computed(() => {
   const list = props.missing ?? []
   return list.length ? `去配置：${list.join(' · ')}` : '去设置'
@@ -103,13 +114,27 @@ const setupHint = computed(
 
 /** 生成中：只有取消可点；空闲：配置没配完 -> 恒可点（点了去设置）；否则按表单是否填全 */
 const btnDisabled = computed(() =>
-  busy.value ? !canCancel.value : needSetup.value ? false : !canSubmit.value,
+  busy.value
+    ? !canCancel.value
+    : needSetup.value || needTemplates.value
+      ? false
+      : !canSubmit.value,
 )
 
-/** 主按钮唯一入口：忙 -> 取消，配置缺 -> 去设置，否则 -> 提交 */
+const btnTitle = computed(() =>
+  busy.value
+    ? ''
+    : needSetup.value
+      ? setupHint.value
+      : needTemplates.value
+        ? '还没有模板，点这里去设置里上传 PSD'
+        : '',
+)
+
+/** 主按钮唯一入口：忙 -> 取消，配置缺/没模板 -> 去设置，否则 -> 提交 */
 function onPrimary() {
   if (busy.value) task.cancel()
-  else if (needSetup.value) emit('need-settings')
+  else if (needSetup.value || needTemplates.value) emit('need-settings')
   else task.submit()
 }
 
@@ -157,7 +182,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
       <div class="row">
         <select v-model="templateId" class="ctl" aria-label="选择模板" :title="tplHint" :disabled="busy || templates.length === 0">
           <option value="" disabled>
-            {{ templates.length ? '请选择模板 *' : '暂无模板，请到设置上传 PSD' }}
+            {{ templates.length ? '请选择模板 *' : '暂无模板，点下方「去上传模板」' }}
           </option>
           <option v-for="t in templates" :key="t.id" :value="t.id">
             {{ t.name }}
@@ -226,9 +251,9 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
              仍然是"现在唯一该点的那一下"，只是指向设置而不是生成。 -->
         <button
           class="btn"
-          :class="{ 'btn-cancel': cancelVisible, 'btn-setup': !busy && needSetup }"
+          :class="{ 'btn-cancel': cancelVisible, 'btn-setup': !busy && (needSetup || needTemplates) }"
           :disabled="btnDisabled"
-          :title="!busy && needSetup ? setupHint : ''"
+          :title="btnTitle"
           @click="onPrimary"
         >
           <span v-if="busy" class="btn-fill" :style="{ transform: 'scaleX(' + (progressPct / 100) + ')' }" />
@@ -238,6 +263,13 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
               <path d="M8 1.9v1.8M8 12.3v1.8M1.9 8h1.8M12.3 8h1.8M3.6 3.6l1.3 1.3M11.1 11.1l1.3 1.3M12.4 3.6l-1.3 1.3M4.9 11.1l-1.3 1.3" />
             </svg>
             {{ setupLabel }}
+          </span>
+          <span v-else-if="!busy && needTemplates" class="btn-label">
+            <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M8 10.5V2.8M4.8 6 8 2.8 11.2 6" />
+              <path d="M2.6 10.2v2.2a1 1 0 0 0 1 1h8.8a1 1 0 0 0 1-1v-2.2" />
+            </svg>
+            去上传模板
           </span>
           <span v-else-if="!busy" class="btn-label">
             <svg viewBox="0 0 16 16" width="12" height="12">

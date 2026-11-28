@@ -366,6 +366,24 @@ def test_settle_task_ignores_illegal_task_id(data_dir, cfg):
     assert settler.settle_task("../../x", lambda c: FakeClient(), cfg=cfg) is None
 
 
-def test_settle_task_ignores_illegal_task_id(data_dir, cfg):
-    """结算入口也要挡：这个函数是路由与后台扫描共用的"""
-    assert settler.settle_task("../../x", lambda c: FakeClient(), cfg=cfg) is None
+def test_uploading_a_record_does_not_flush_the_offline_queue(data_dir, cfg, monkeypatch):
+    """结算路径不顺带补传。
+
+    上报成功后"顺手"跑一遍整批补传：积压一多，前端轮询 /export/status 会被
+    拖到超时，员工看到"生成失败"再点一次；补传抛异常还会把刚上传成功的这条
+    标成未结算。补传另有主窗启动、60 秒轮询、手动按钮三个触发点，不缺这一处。
+    """
+    from client.sidecar import reporter
+
+    queue.enqueue({"author": "旧记录", "title": "昨天没传上去的"}, None)
+    flushed: list = []
+    monkeypatch.setattr(queue, "flush", lambda client: flushed.append(client) or queue.empty_result())
+
+    client = FakeClient()
+    payload = reporter.submit_fields(
+        cfg, {"author": "李四", "title": "深度学习"}, "", True, lambda _cfg: client
+    )
+
+    assert payload["uploaded"] is True and client.submitted
+    assert flushed == [], "结算路径不该触发补传"
+    assert "flushed" not in payload, "没有任何读取方的字段不该再下发"

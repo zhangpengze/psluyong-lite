@@ -39,7 +39,7 @@ const historyVersion = ref(0)
 const formBusy = ref(false)
 
 const {
-  cfg, templates, partners, serverOk, comAvailable, ps,
+  cfg, templates, templatesLoaded, partners, serverOk, comAvailable, ps,
   pending, deadCount, pendingBlocked, blockedHint, unsynced, unsyncedHint,
   loadError, serverBusy, todayCount,
   refreshStatus, waitForSidecar, refreshTemplates, refreshDicts,
@@ -116,7 +116,13 @@ let started = false
 
 /** 本地服务就绪后才做的事：模板/名单、补传、窗口偏好、轮询、事件 */
 async function startAfterReady() {
-  if (started) return
+  // 已经启动过（错误卡片上点了「重试连接」）：监听与轮询都在跑，只缺一次成功的
+  // 模板/名单拉取——上一次可能就是它失败的。不重拉的话主窗停在"下拉禁用、
+  // 按钮灰"，而且不会再变成「去上传模板」，只能重启软件。
+  if (started) {
+    await Promise.all([refreshTemplates(), refreshDicts()])
+    return
+  }
   started = true
 
   await Promise.all([refreshTemplates(), refreshDicts()])
@@ -127,17 +133,20 @@ async function startAfterReady() {
   if (cfg.value) applyWindowPrefs(cfg.value)
   startListeners()
 
-  // 生成中关窗拦截：Rust 拦下并通知到这里，确认后才真的退出
-  listenCloseWhileBusy(async () => {
-    const ok = await confirm({
-      title: '正在生成中',
-      message: '录用图还在生成（或等待 PS 响应）。现在关闭会中断本次生成，Photoshop 里可能残留已打开的模板。',
-      danger: true,
-      confirmText: '仍然退出',
-      cancelText: '继续等待',
+  // 生成中关窗拦截：Rust 拦下并通知到这里，确认后才真的退出。
+  // 只有主窗执行：关的是主窗，事件却是全局广播，辅助窗跟着弹确认框等于一次关窗弹三个。
+  if (route.value === 'main') {
+    listenCloseWhileBusy(async () => {
+      const ok = await confirm({
+        title: '正在生成中',
+        message: '录用图还在生成（或等待 PS 响应）。现在关闭会中断本次生成，Photoshop 里可能残留已打开的模板。',
+        danger: true,
+        confirmText: '仍然退出',
+        cancelText: '继续等待',
+      })
+      if (ok) await forceQuit().catch(() => {})
     })
-    if (ok) await forceQuit().catch(() => {})
-  })
+  }
 
   // 跨窗口同步：设置窗保存后这里刷新主题；主窗生成完成后记录窗刷新
   listenAppEvent('config-changed', () => {
@@ -166,8 +175,10 @@ async function retryBoot() {
 }
 
 /** 托盘气泡：在线状态 + 今日进度 + 待补传，不开窗也知道全局 */
+// 只有主窗写：「今日数」只有主窗在拉（refreshToday / 记录窗回传），设置窗的
+// todayCount 恒为 0，它一开窗就把气泡改成「今日 0」，而且不会自己改回来。
 watch([serverOk, pending, todayCount], () => {
-  if (!hasTauri()) return
+  if (!hasTauri() || route.value !== 'main') return
   const state = serverOk.value ? '在线' : '离线'
   const text = `期刊录用助手 · ${state} · 今日 ${todayCount.value} · 待补传 ${pending.value}`
   setTrayTooltip(text).catch(() => {})
@@ -219,7 +230,7 @@ onMounted(async () => {
       <template v-else>
         <div v-if="loadError" class="result fail">
           <div class="head"><span class="ico">!</span>{{ loadError }}</div>
-          <div>本地服务会由客户端自动重启（通常几秒）。点下面按钮再试一次；多次失败请把「设置 → 关于」里的日志发给管理员。</div>
+          <div>本地服务会由客户端自动重启（通常几秒）。点下面按钮再试一次；多次失败请把「设置 → 高级」里的日志发给管理员。</div>
           <button class="btn ghost sm mt-3" @click="retryBoot">重试连接</button>
         </div>
 
@@ -248,6 +259,7 @@ onMounted(async () => {
           v-if="route === 'main'"
           :config="cfg"
           :templates="templates"
+          :templates-loaded="templatesLoaded"
           :partners="partners"
           :ready="ready"
           :missing="missingItems.map((i) => i.short)"

@@ -183,7 +183,7 @@ def test_patrol_pushes_when_yesterday_never_pushed(app, clean_db, data_dir, sent
     assert result["missing"] == []
 
 
-def test_patrol_reports_older_gaps_without_spamming_group(app, clean_db, data_dir, sent, ops_alerts):
+def test_patrol_reports_older_gaps_without_spamming_group(app, clean_db, data_dir, sent, ops_alerts, fake_notifier):
     """更早的缺口只告警列出日期，不自动往群里补推（宕机一周不会淹群）"""
     today = DAY + timedelta(days=4)
     _add_record(app, today - timedelta(days=1))   # 昨天有数据 → 巡检会补推
@@ -201,6 +201,21 @@ def test_patrol_reports_older_gaps_without_spamming_group(app, clean_db, data_di
     assert "1 天" in detail
     assert (today - timedelta(days=2)).isoformat() in detail
     assert "重推此日报" in detail
+
+
+def test_patrol_gap_alert_is_skipped_without_a_channel(app, clean_db, data_dir, sent, ops_alerts):
+    """默认部署没有接任何推送通道：日报照常生成存档，"没推成功"是必然结果。
+
+    不判断通道的话，巡检每天 08:30 必报一次缺口——天天一条假告警，
+    真出事时没人再看它。
+    """
+    today = DAY + timedelta(days=4)
+    _add_record(app, today - timedelta(days=2))   # 前天有数据，日报从没推成功过
+
+    result = patrol_mod.patrol(app, today=today)
+
+    assert result["missing"] == [(today - timedelta(days=2)).isoformat()], "缺口照常算出来，只是不告警"
+    assert ops_alerts == []
 
 
 def test_missing_days_ignores_days_that_never_had_work(app, clean_db, data_dir):

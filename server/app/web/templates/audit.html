@@ -46,8 +46,10 @@
         </thead>
         <tbody>
           {% for r in rows %}
-            {# 登录成功占流水大头，整行弱化（row-mute），让删除/失败/导出更显眼 #}
-            <tr{% if r.action == 'login_success' %} class="row-mute"{% endif %}>
+            {# 登录成功占流水大头，整行弱化（row-mute），让删除/失败/导出更显眼。
+               动作名要与 views.py 登录成功时写的 log_action("login", ...) 一致——
+               原来写的是 login_success，对不上，弱化从未生效 #}
+            <tr{% if r.action == 'login' %} class="row-mute"{% endif %}>
               <td class="num">{{ r.at|localtime('%Y-%m-%d %H:%M:%S') }}</td>
               <td class="audit-actor">{{ r.actor }}</td>
               <td>

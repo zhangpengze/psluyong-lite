@@ -43,3 +43,20 @@ def timeout_final(elapsed_ms: int, limit_s: float = HARD_TIMEOUT_S) -> dict:
         ],
         "duration_ms": elapsed_ms,
     }
+
+
+def crash_final(code, elapsed_ms: int = 0) -> dict:
+    """崩溃终态：worker 退出却没写 status.json（最典型是 PS 访问违例带走 worker）。
+
+    轮询路径（status）和 reaper（_sweep_once）共用这一份，两边说的必须一样。
+    和超时一样只能判"结果未知"：图有可能已经导出来了，绝不能报成功，
+    也不能报失败（员工会白重做一张）。
+    """
+    return {
+        "state": "uncertain",
+        "success": False,
+        "image_path": "",
+        "message": "生成过程异常中断，结果未知。请到输出目录确认图片是否已生成，" f"然后重试（退出码 {code}）。",
+        "warnings": [],
+        "duration_ms": elapsed_ms,
+    }

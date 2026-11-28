@@ -204,13 +204,15 @@ def create_record(
         .order_by(Record.created_at.desc())
         .first()
     )
+    # 回填时被替换掉的旧图：等提交成功再删。原来在提交前就删——提交若因
+    # 锁超时/磁盘满失败，旧图已经没了、库里那条记录却还指着它。
+    old_images: tuple[str | None, str | None] | None = None
     if record is not None:
         prior_error = (record.error_message or "").strip()
         if prior_error and status == STATUS_SUCCESS:
             warnings.append(f"上次失败：{prior_error[:200]}，本次已成功")
-        old_image, old_thumb = record.image_path, record.thumb_path
-        if old_image and old_image != image_path:
-            delete_image(old_image, old_thumb)
+        if record.image_path and record.image_path != image_path:
+            old_images = (record.image_path, record.thumb_path)
         backfilled = True
     else:
         record = Record()
@@ -247,11 +249,20 @@ def create_record(
         db.session.rollback()
         delete_image(image_path, thumb_path)
         raise ConcurrentDuplicate from None
+    except Exception:
+        # 其它提交失败（锁超时、磁盘满）：刚落盘的新图没人引用，回滚并清掉，
+        # 否则在 images/ 里留一张永远删不掉的孤儿图
+        db.session.rollback()
+        delete_image(image_path, thumb_path)
+        raise
+
+    if old_images:
+        delete_image(*old_images)
 
     if status == STATUS_FAILED:
         _notify_failure(record)
 
-    # 概览有 15 秒缓存：不清缓存，主管盯着页面要等一个轮询周期才看到新记录
+    # 概览有缓存：不清缓存，主管盯着页面要等缓存过期才看到新记录
     invalidate_overview()
     return record
 

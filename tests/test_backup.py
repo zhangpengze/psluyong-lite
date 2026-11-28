@@ -73,6 +73,25 @@ def test_backup_keeps_recent_n(env):
     assert len(list_backups(backups)) == 2
 
 
+def test_failed_verification_leaves_no_archive(env, monkeypatch):
+    """校验不过的备份必须删掉，不能留在备份目录里冒充"最新的一份"。
+
+    以前 gzip 直接写最终文件名，校验抛错只清掉了中间文件——坏档按 mtime
+    排在最前，仪表盘拿它显示"最后备份时间"并亮绿点。
+    """
+    import server.backup.store as store_mod
+
+    src, backups = env
+    good = create_backup(src, backups, keep=3)
+    monkeypatch.setattr(store_mod, "_verify_archive", lambda _p: (_ for _ in ()).throw(RuntimeError("坏档")))
+
+    with pytest.raises(RuntimeError):
+        create_backup(src, backups, keep=3)
+
+    assert list(backups.glob("*.db.gz")) == [good], "坏档没被清掉"
+    assert list(backups.glob("*.tmp")) == [], "中间文件也不该留下"
+
+
 def test_rehearse_does_not_touch_target(env, tmp_path: Path):
     src, backups = env
     archive = create_backup(src, backups, keep=1)

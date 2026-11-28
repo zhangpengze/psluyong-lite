@@ -11,6 +11,7 @@
     config.sanitized.json    配置，**api_key 已抹掉**
     logs/*.log               尾部若干行（不打包全量，免得几百 MB）
     executions/<id>/*.json   最近 5 个任务的 params/status/result
+    executions/<id>/crash.log  生成进程硬崩溃时的现场（只有崩溃过的任务才有）
     server_health.json       服务端 /health/ready 的真实返回
     README.txt               每个文件是什么、哪些已脱敏
 
@@ -50,9 +51,10 @@ _README = """期刊录用助手 · 诊断包
 --------
 meta.json               客户端版本、系统信息、Photoshop 识别结果、队列与待补报计数
 config.sanitized.json   本机配置。**API Key 已抹掉**，其余（服务器地址、目录、姓名）保留
-logs/                   本地服务与生成进程的日志尾部；crash-*.log 是崩溃时留下的
+logs/                   本地服务与生成进程的日志尾部
 executions/             最近几次生成任务的过程文件：params=请求参数、status=生成结果、
-                        result=是否已结算（有它说明服务器或离线队列已收下）
+                        result=是否已结算（有它说明服务器或离线队列已收下）、
+                        crash.log=生成进程硬崩溃时的现场
 server_health.json      服务端 /health/ready 的返回（它是判断"服务器到底行不行"的第一手证据）
 README.txt              本说明
 
@@ -168,14 +170,16 @@ def build_bundle(client=None, out_dir: Path | None = None) -> Path:
         if logs.is_dir():
             for log in sorted(logs.glob("*.log")):
                 zf.writestr(f"logs/{log.name}", _tail(log))
-            for crash in sorted(logs.glob("crash-*.txt"))[-3:]:
-                zf.writestr(f"logs/{crash.name}", _tail(crash, 200))
-
         for task_dir in _recent_task_dirs(root / "executions"):
             for name in ("params.json", "status.json", "result.json"):
                 path = task_dir / name
                 if path.is_file():
                     zf.writestr(f"executions/{task_dir.name}/{name}", _tail(path, 400))
+            # PS 硬崩溃时 worker 拦不到异常，faulthandler 把现场写在任务目录里
+            # （worker.py）。正常结束的任务这个文件是空的，空的不打包。
+            crash = task_dir / "crash.log"
+            if crash.is_file() and crash.stat().st_size > 0:
+                zf.writestr(f"executions/{task_dir.name}/crash.log", _tail(crash, 200))
 
     size = bundle.stat().st_size
     if size > MAX_BUNDLE_BYTES:

@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api, type ClientConfig, type HistoryItem, type TemplateItem } from '../api/sidecar'
 import { useHistoryQuery } from '../composables/useHistoryQuery'
 import { useConfirm } from '../composables/useConfirm'
+import { useToast } from '../composables/useToast'
 import HistoryStates from './HistoryStates.vue'
 import HistoryTable from './HistoryTable.vue'
 import HistoryLightbox from './HistoryLightbox.vue'
@@ -44,6 +45,7 @@ const {
   loadMore,
   exporting,
   exportMsg,
+  exportDir,
   exportRecords,
   pickQuick,
   clearDates,
@@ -57,11 +59,44 @@ const {
 
 /** 大图预览中的记录 */
 const viewing = ref<HistoryItem | null>(null)
+
+/** 任一筛选（含关键词）生效：有结果时也能一键还原，不用逐个改回"全部" */
+const hasFilters = computed(
+  () => !!(keyword.value || fTemplate.value || fPartner.value || fStatus.value),
+)
+/** 只清筛选，不动日期区间——区间是"看哪段时间"，不是筛选 */
+function clearFilters() {
+  keyword.value = ''
+  fTemplate.value = ''
+  fPartner.value = ''
+  fStatus.value = ''
+}
 const { confirmState } = useConfirm()
+const { toast } = useToast()
 
 function openOutDir() {
   const dir = props.config?.output_dir
-  if (dir) void api.openFolder(dir)
+  // 目录没配置 / 打开失败都要说话：静默 return 在员工看来就是"点了没反应"
+  if (!dir) {
+    toast('还没有输出目录，请到设置里指定', 'warning')
+    return
+  }
+  void api
+    .openFolder(dir)
+    .then((r) => {
+      if (!r.ok) toast('打开文件夹失败，请手动打开', 'error')
+    })
+    .catch(() => toast('打开文件夹失败，请手动打开', 'error'))
+}
+
+function openExportsDir() {
+  if (!exportDir.value) return
+  void api
+    .openFolder(exportDir.value)
+    .then((r) => {
+      if (!r.ok) toast('打开文件夹失败，请手动打开', 'error')
+    })
+    .catch(() => toast('打开文件夹失败，请手动打开', 'error'))
 }
 
 function onLightboxKeydown(e: KeyboardEvent) {
@@ -174,6 +209,9 @@ onUnmounted(() => window.removeEventListener('keydown', onLightboxKeydown))
         <option value="success">成功</option>
         <option value="failed">失败</option>
       </select>
+      <button v-if="hasFilters" class="link rf-clear" title="清空模板/合作伙伴/状态筛选与搜索词" @click="clearFilters">
+        清除筛选
+      </button>
       <!-- 计数靠 margin-left:auto 右贴：窗口拉窄筛选行折行后，
            它会落在自己那行的右侧，不再掉到行首孤零零挂着 -->
       <span class="rf-count">{{ summary }}</span>
@@ -213,9 +251,19 @@ onUnmounted(() => window.removeEventListener('keydown', onLightboxKeydown))
       <button class="link" :disabled="exporting" @click="exportRecords">
         {{ exporting ? '导出中…' : '导出我的记录' }}
       </button>
-      <span v-if="exportMsg" class="export-msg">{{ exportMsg }}</span>
+      <!-- 提示行只放文件名，完整目录挂在 title 上；导出的目录不在"输出文件夹"里，
+           所以单独给一个入口，不然员工只知道"导出了"，找不到文件 -->
+      <span v-if="exportMsg" class="export-msg" :title="exportDir || exportMsg">{{ exportMsg }}</span>
+      <button v-if="exportDir" class="link" :title="exportDir" @click="openExportsDir">打开所在文件夹</button>
       <span class="spacer" />
-      <a class="link" role="button" tabindex="0" @click="openOutDir" @keydown.enter.prevent="openOutDir">打开输出文件夹</a>
+      <a
+        class="link"
+        role="button"
+        tabindex="0"
+        @click="openOutDir"
+        @keydown.enter.prevent="openOutDir"
+        @keydown.space.prevent="openOutDir"
+      >打开输出文件夹</a>
     </div>
 
     <HistoryLightbox v-if="viewing" :item="viewing" @close="viewing = null" />

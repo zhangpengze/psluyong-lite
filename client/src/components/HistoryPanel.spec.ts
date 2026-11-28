@@ -24,6 +24,22 @@ describe('HistoryPanel（拆分后）', () => {
     expect(wrapper.findComponent(HistoryTable).exists()).toBe(false)
   })
 
+  it('筛选生效时出现「清除筛选」，点一下把三个下拉和搜索词一起还原', async () => {
+    wrapper = mount(HistoryPanel, {
+      props: { version: 0, config: null, templates: [], partners: [] },
+    })
+    const search = wrapper.find('input[placeholder^="搜索作者"]')
+    await search.setValue('张')
+    const selects = wrapper.findAll('.fchip')
+    await selects[2].setValue('success')
+    expect(wrapper.find('.rf-clear').exists()).toBe(true)
+
+    await wrapper.get('.rf-clear').trigger('click')
+    expect((search.element as HTMLInputElement).value).toBe('')
+    expect(selects.map((s) => (s.element as HTMLSelectElement).value)).toEqual(['', '', ''])
+    expect(wrapper.find('.rf-clear').exists()).toBe(false)
+  })
+
   it('工具行与筛选行照常渲染（区间档位、搜索、下拉）', () => {
     wrapper = mount(HistoryPanel, {
       props: { version: 0, config: null, templates: [], partners: [] },

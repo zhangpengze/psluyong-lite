@@ -6,7 +6,7 @@
  * HistoryPanel 只负责把这套状态画出来。
  */
 
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   api,
   type HistoryItem,
@@ -115,11 +115,19 @@ export function useHistoryQuery(opts: HistoryQueryOptions) {
     )
   })
 
+  /** 区间/日期连着改（手打日期每敲一段就变一次）时，只发最后一次请求 */
+  const LOAD_DEBOUNCE_MS = 250
+  let debounceTimer: number | undefined
+  /** 请求序号：只采纳最后一次请求的响应，慢的旧响应不能盖掉新的 */
+  let loadSeq = 0
+
   /** silent：手动刷新时保留当前列表，不闪骨架屏；append：加载下一页 */
   async function load(silent = false, append = false) {
     const nextPage = append ? page.value + 1 : 1
+    // 被挡掉的调用不能占序号：否则正在飞的那次请求会被判成过期，loadingMore 再也回不去
+    if (append && (loadingMore.value || nextPage > pages.value)) return
+    const seq = ++loadSeq
     if (append) {
-      if (loadingMore.value || nextPage > pages.value) return
       loadingMore.value = true
     } else if (silent) {
       refreshing.value = true
@@ -131,6 +139,8 @@ export function useHistoryQuery(opts: HistoryQueryOptions) {
       const res = custom.value
         ? await api.history('custom', dStart.value, dEnd.value, nextPage, PAGE_SIZE)
         : await api.history(range.value, '', '', nextPage, PAGE_SIZE)
+      // 期间又发过新请求：这份响应已经过期，丢掉（否则慢的旧区间会盖掉新选的）
+      if (seq !== loadSeq) return
       const incoming = res.items ?? []
       // 日期口径以服务端为准：员工机时钟/时区不对时，"今天"仍然对得上
       if (res.today) serverToday.value = res.today
@@ -142,11 +152,15 @@ export function useHistoryQuery(opts: HistoryQueryOptions) {
       spanEnd.value = res.end || ''
       if (!res.ok) error.value = res.error || '加载失败'
     } catch (e) {
+      if (seq !== loadSeq) return
       error.value = e instanceof Error ? e.message : '加载失败'
     } finally {
-      loading.value = false
-      refreshing.value = false
-      loadingMore.value = false
+      // 过期请求不能把新一轮的 loading 清掉（那样骨架屏会提前消失、露出旧数据）
+      if (seq === loadSeq) {
+        loading.value = false
+        refreshing.value = false
+        loadingMore.value = false
+      }
     }
   }
 
@@ -158,10 +172,13 @@ export function useHistoryQuery(opts: HistoryQueryOptions) {
   /** 导出当前区间（含自定义日期）到本机 CSV */
   const exporting = ref(false)
   const exportMsg = ref('')
+  /** 上次导出落到的目录：提示行悬停可看全路径，也用于"打开所在文件夹" */
+  const exportDir = ref('')
   async function exportRecords() {
     if (exporting.value) return
     exporting.value = true
     exportMsg.value = ''
+    exportDir.value = ''
     try {
       const res = custom.value
         ? await api.exportMyRecords('custom', dStart.value, dEnd.value)
@@ -173,6 +190,7 @@ export function useHistoryQuery(opts: HistoryQueryOptions) {
       exportMsg.value = res.truncated
         ? '已导出（服务端单次上限，较旧记录未包含）'
         : `已导出 ${res.path?.split(/[\\/]/).pop() || 'CSV'}`
+      exportDir.value = res.dir || ''
       if (res.dir) void api.openFolder(res.dir)
     } catch (e) {
       exportMsg.value = e instanceof Error ? e.message : '导出失败'
@@ -187,7 +205,14 @@ export function useHistoryQuery(opts: HistoryQueryOptions) {
   }
 
   // 回调形式调用 load()：直接把 load 交给 watch 会把 (newVal, oldVal) 当 silent 传进去
-  watch([() => opts.version(), range, dStart, dEnd], () => load())
+  watch([() => opts.version(), range, dStart, dEnd], () => {
+    // 防抖：日期框每敲一段就触发一次，不等人输完就发请求纯属浪费
+    if (debounceTimer) window.clearTimeout(debounceTimer)
+    debounceTimer = window.setTimeout(() => {
+      debounceTimer = undefined
+      void load()
+    }, LOAD_DEBOUNCE_MS)
+  })
   watch(range, (r) => {
     try {
       localStorage.setItem(RANGE_KEY, r)
@@ -285,6 +310,10 @@ export function useHistoryQuery(opts: HistoryQueryOptions) {
     void load()
   })
 
+  onUnmounted(() => {
+    if (debounceTimer) window.clearTimeout(debounceTimer)
+  })
+
   return {
     RANGES,
     range,
@@ -311,6 +340,7 @@ export function useHistoryQuery(opts: HistoryQueryOptions) {
     loadMore,
     exporting,
     exportMsg,
+    exportDir,
     exportRecords,
     pickQuick,
     clearDates,

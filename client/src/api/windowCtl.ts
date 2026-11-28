@@ -50,6 +50,19 @@ export async function openWindow(kind: 'history' | 'settings', x = -1, y = -1): 
 }
 
 /**
+ * 系统「选择文件夹」对话框；取消或浏览器预览返回 null。
+ * initial 是输入框里已有的路径，作为对话框的起始目录。
+ */
+export async function pickFolder(title: string, initial: string): Promise<string | null> {
+  if (!hasTauri()) return null
+  try {
+    return (await tg()!.core.invoke('pick_folder', { title, initial })) as string | null
+  } catch {
+    return null
+  }
+}
+
+/**
  * 主窗高度自适应：宽度不变，只改高（逻辑像素）。
  * 内容比窗口矮就缩，比窗口高就长——迷你窗不该留一大片死白。
  */

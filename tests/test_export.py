@@ -60,6 +60,32 @@ def test_export_csv_with_session(admin_client, admin_csrf, clean_db, sample_imag
     assert by_author["李四"][8] == "成功"
 
 
+def test_truncated_export_states_it_inside_the_file(client, clean_db, sample_image, monkeypatch):
+    """导出被上限截断时，说明必须写进 CSV 本身。
+
+    主管点的是页面上的普通链接、直接在 Excel 里打开：响应头 X-Export-Truncated
+    没有任何代码去读，只有头没有文件内说明 = 拿着半张表去对账还不自知。
+    """
+    limit = "server.app.routes.records.EXPORT_MAX_ROWS"
+    monkeypatch.setattr(limit, 1)
+    _submit(client, sample_image)
+    _submit(client, sample_image, author="王五", title="另一篇稿件")
+
+    resp = client.get("/api/v1/records/export", headers=AUTH)
+    raw = resp.get_data(as_text=True)
+    rows = list(csv.reader(io.StringIO(raw.lstrip("\ufeff"))))
+    # 数据行照旧在最前（程序按"表头在前"解析不受影响），说明跟在最后
+    assert len(rows) == 4  # 表头 + 1 条数据 + 空行 + 说明
+    assert rows[1][5] in ("李四", "王五")
+    assert rows[-1][0].startswith("注意：")
+    assert "共 2 条" in rows[-1][0] and "只导出了前 1 条" in rows[-1][0]
+
+    # 没截断就不能有这行，否则每次导出都多一条"注意"
+    monkeypatch.setattr(limit, 20000)
+    raw = client.get("/api/v1/records/export", headers=AUTH).get_data(as_text=True)
+    assert "只导出了前" not in raw
+
+
 def test_export_csv_with_api_key(client, clean_db, sample_image):
     _submit(client, sample_image)
     resp = client.get("/api/v1/records/export", headers=AUTH)

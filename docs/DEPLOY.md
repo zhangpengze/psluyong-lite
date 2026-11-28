@@ -936,6 +936,9 @@ docker compose pull
 docker compose up -d
 ```
 
+- 镜像是多架构（`linux/amd64` + `linux/arm64`），ARM64 的绿联 NAS 直接 `pull` 即可。
+  若 pull 下来的镜像在 NAS 上起不来并报 `exec format error`，多半是流水线漏了
+  `platforms:`（`release.yml` 已显式声明，改动前先确认）。
 - 首次 `docker login` 的凭据存在 `~/.docker/config.json`，之后 pull 不用再登。
 - NAS 不能直连 GHCR 时：在能上网的机器 `docker pull` 后
   `docker save | gzip > psluyong.tar.gz`，拷到 NAS `docker load < psluyong.tar.gz`，

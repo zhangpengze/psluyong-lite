@@ -103,26 +103,10 @@ def _register_security_headers(app: Flask) -> None:
         return resp
 
 
-def _display_tz():
-    """
-    展示用时区。
-
-    不能依赖进程本地时区：Windows 上 Python 会读 TZ 环境变量，而 .env 里的
-    "Asia/Shanghai" 在缺少 tzdata 时会静默退化成 UTC，页面时间就整体偏 8 小时。
-    这里显式用 zoneinfo，拿不到时才回退系统本地时区。
-    """
-    from zoneinfo import ZoneInfo
-
-    from .config import Config
-
-    try:
-        return ZoneInfo(Config.TZ)
-    except Exception:  # noqa: BLE001 - 缺 tzdata 时退回系统时区
-        return None
-
-
 def _register_filters(app: Flask) -> None:
-    tz = _display_tz()
+    from .timeutil import display_tz
+
+    tz = display_tz()
 
     @app.template_filter("localtime")
     def localtime(value: datetime | None, fmt: str = "%m-%d %H:%M") -> str:

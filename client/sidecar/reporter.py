@@ -133,7 +133,6 @@ def submit_fields(
                 "duplicate": False,
                 "upload_message": upload_message,
                 "record_id": None,
-                "flushed": queue.empty_result(),
             }
 
     try:
@@ -188,8 +187,10 @@ def submit_fields(
                 "修好配置或服务恢复后自动补传"
             )
 
-    # 顺手把之前积压的补传掉
-    flushed = queue.flush(client) if uploaded else queue.empty_result()
+    # 这里不补传离线队列：本函数跑在结算路径上（前端轮询 /export/status、后台 15 秒
+    # 扫描、启动对账都走它），积压一多整批补传会把状态查询拖住；补传抛异常还会
+    # 把刚上传成功的这条记录标成"未结算"。补传另有三个触发点（主窗启动、60 秒
+    # 轮询、手动按钮），不缺这一处。
     return {
         "ok": True,
         "image_path": str(image_path) if image_path else "",
@@ -201,5 +202,4 @@ def submit_fields(
         "duplicate": duplicate,
         "upload_message": upload_message,
         "record_id": record_id,
-        "flushed": flushed,
     }

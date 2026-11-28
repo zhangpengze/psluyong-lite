@@ -10,7 +10,7 @@ from __future__ import annotations
 import pytest
 from flask import jsonify, request
 
-from server.app import _display_tz, create_app
+from server.app import create_app
 from server.app.config import Config
 
 
@@ -201,10 +201,12 @@ def test_localtime_filter_handles_empty(app):
 
 def test_display_tz_falls_back_when_zone_unavailable(monkeypatch):
     """拿不到时区不能抛：页面时间整体错 8 小比抛异常更糟，回退本地时区"""
+    from server.app.timeutil import display_tz
+
     import server.app as app_pkg
 
     monkeypatch.setattr(app_pkg.Config, "TZ", "火星/火卫一")
-    assert _display_tz() is None
+    assert display_tz() is None
 
 
 # ---------- 后台 CLI ----------

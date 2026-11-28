@@ -66,8 +66,13 @@ def _local_time(iso: str | None) -> str:
     return local.strftime("%Y-%m-%d %H:%M:%S")
 
 
-def write_records_csv(rows) -> str:
-    """整表 CSV 文本：UTF-8 BOM + 表头 + 数据行（CRLF，Excel 友好）。"""
+def write_records_csv(rows, truncated_note: str = "") -> str:
+    """整表 CSV 文本：UTF-8 BOM + 表头 + 数据行（CRLF，Excel 友好）。
+
+    truncated_note：导出被行数上限截断时附在文件末尾的说明行。
+    响应头 X-Export-Truncated 只有程序读得到，主管点的是普通链接、
+    直接在 Excel 里打开——不写进文件，拿着半张表去对账都不会发现。
+    """
     buf = io.StringIO()
     # utf-8-sig 即带 BOM 的 UTF-8：Excel 靠 BOM 识别中文编码，不加必乱码
     buf.write("\ufeff")
@@ -87,4 +92,7 @@ def write_records_csv(rows) -> str:
                 value = _local_time(value)
             row.append(_csv_safe(value))
         writer.writerow(row)
+    if truncated_note:
+        writer.writerow([])
+        writer.writerow([truncated_note])
     return buf.getvalue()

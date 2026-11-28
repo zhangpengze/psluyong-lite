@@ -32,4 +32,17 @@ def business_today() -> date:
     return business_now().date()
 
 
-__all__ = ["business_now", "business_today", "business_tz"]
+def display_tz() -> ZoneInfo | None:
+    """展示用时区（Config.TZ）。拿不到时返回 None，调用方退回系统本地时区。
+
+    不能依赖进程本地时区：Windows 上 Python 会读 TZ 环境变量，而 .env 里的
+    "Asia/Shanghai" 在缺少 tzdata 时会静默退化成 UTC，页面时间就整体偏 8 小时。
+    页面过滤器与概览取数共用这一份（原来各写一份）。
+    """
+    try:
+        return ZoneInfo(Config.TZ)
+    except Exception:  # noqa: BLE001 - 缺 tzdata 时退回系统时区
+        return None
+
+
+__all__ = ["business_now", "business_today", "business_tz", "display_tz"]

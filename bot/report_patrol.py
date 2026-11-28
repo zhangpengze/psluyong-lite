@@ -73,18 +73,26 @@ def patrol(app, today: date | None = None) -> dict:
     older = [today - timedelta(days=n) for n in range(2, lookback + 1)]
     missing = missing_days(app, older)
     if missing:
-        from .report_alert import push_ops_alert
+        # 没配通道就不是故障：日报每天照常生成存档，"没推成功"是必然结果。
+        # 不判断的话默认部署每天 08:30 必报一次缺口，告警里全是噪音
+        # （与 scheduler.job 对定时日报的处理同一口径）。
+        from .notifier import config_problem
 
-        push_ops_alert(
-            # 标题必须稳定：它和 kind 一起当节流键，把天数写进标题会让缺几天一变
-            # 键就变，跨天根本不抑制。天数放正文里。
-            "日报存在未推送成功的日期",
-            f"共 {len(missing)} 天："
-            + "、".join(missing)
-            + "｜到后台「每日日报」选中该日期点「重推此日报」即可补推",
-            kind="patrol",
-        )
-        logger.warning("日报缺口 %d 天：%s", len(missing), "、".join(missing))
+        if config_problem(need_group=True):
+            logger.info("未配置推送通道，日报有 %d 天未推送，不告警：%s", len(missing), "、".join(missing))
+        else:
+            from .report_alert import push_ops_alert
+
+            push_ops_alert(
+                # 标题必须稳定：它和 kind 一起当节流键，把天数写进标题会让缺几天一变
+                # 键就变，跨天根本不抑制。天数放正文里。
+                "日报存在未推送成功的日期",
+                f"共 {len(missing)} 天："
+                + "、".join(missing)
+                + "｜到后台「每日日报」选中该日期点「重推此日报」即可补推",
+                kind="patrol",
+            )
+            logger.warning("日报缺口 %d 天：%s", len(missing), "、".join(missing))
 
     return {
         "date": target.isoformat(),

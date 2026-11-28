@@ -67,8 +67,12 @@ export function useExportTask(opts: ExportTaskOptions) {
     if (pollTimer) window.clearTimeout(pollTimer)
   }
 
+  /** 轮询连续失败多久才定性：sidecar 抖一下/被监督线程拉起的那一两秒，任务多半还在跑 */
+  const POLL_TOLERATE_MS = 10_000
+
   function poll(id: string): Promise<ExportResult> {
     return new Promise((resolve, reject) => {
+      let failSince = 0
       const tick = async () => {
         try {
           const s = await api.exportStatus(id)
@@ -80,7 +84,18 @@ export function useExportTask(opts: ExportTaskOptions) {
             pollTimer = window.setTimeout(tick, 1500)
           }
         } catch (e) {
-          reject(e)
+          // 单次失败不下结论：这一刻判"生成失败"，图可能已经导出来了，
+          // 员工重点一次会撞 409（当天重复提交），还白跑一轮 PS。
+          if (!failSince) failSince = Date.now()
+          if (Date.now() - failSince < POLL_TOLERATE_MS) {
+            pollTimer = window.setTimeout(tick, 1500)
+            return
+          }
+          reject(
+            new Error(
+              '无法确认这次生成的结果（本地服务没有响应）。请先到输出目录看一眼有没有这张图，再决定是否重新生成',
+            ),
+          )
         }
       }
       tick()

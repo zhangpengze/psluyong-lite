@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useToast } from './useToast'
 
-const { toasts, toast } = useToast()
+const { toasts, toast, pauseToast, resumeToast } = useToast()
 
 describe('useToast', () => {
   beforeEach(() => {
@@ -45,5 +45,24 @@ describe('useToast', () => {
 
     vi.advanceTimersByTime(3100)
     expect(toasts.value.map((t) => t.text)).toEqual(['常驻'])
+  })
+
+  it('错误提示默认停留更久，给长错误留出阅读时间', () => {
+    toast('生成失败的详细原因', 'error')
+    vi.advanceTimersByTime(3100)
+    expect(toasts.value).toHaveLength(1)
+    vi.advanceTimersByTime(5000)
+    expect(toasts.value).toHaveLength(0)
+  })
+
+  it('悬停时暂停自动关闭，移开后按剩余时间继续', () => {
+    const id = toast('复制失败，请手动复制', 'error')
+    vi.advanceTimersByTime(2000)
+    pauseToast(id)
+    vi.advanceTimersByTime(10000)
+    expect(toasts.value).toHaveLength(1)
+    resumeToast(id)
+    vi.advanceTimersByTime(6100)
+    expect(toasts.value).toHaveLength(0)
   })
 })

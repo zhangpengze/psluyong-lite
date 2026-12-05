@@ -198,7 +198,8 @@ class ApiClient:
     def fetch_image(self, record_id: int, thumb: bool = True) -> bytes:
         """浏览器里 <img> 带不了 API Key，所以由 sidecar 代取再转出去"""
         url = f"{self.base_url}/api/v1/records/{record_id}/image"
-        params = {"thumb": "1"} if thumb else {}
+        # 大图走浏览器预览：TIFF 在服务端转 JPEG；JPEG/PNG 不受影响
+        params = {"thumb": "1"} if thumb else {"preview": "1"}
         try:
             resp = net.get(url, headers=self._headers, params=params, timeout=DEFAULT_TIMEOUT)
         except requests.RequestException as e:

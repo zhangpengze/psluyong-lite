@@ -3,16 +3,25 @@
  * 全局 toast 渲染容器
  *
  * 挂在 App.vue 根节点末尾；弹出用 useToast() 返回的 toast(text, type)。
- * 三型 + info，图标为线性 SVG（currentColor 着色），3 秒自动消失。
+ * 三型 + info，图标为线性 SVG（currentColor 着色）；普通提示 3 秒、错误 8 秒，
+ * 鼠标悬停时暂停倒计时，给长错误留出阅读时间。
  */
 import { useToast } from '../composables/useToast'
 
-const { toasts } = useToast()
+const { toasts, pauseToast, resumeToast } = useToast()
 </script>
 
 <template>
   <transition-group name="toast" tag="div" class="toast-wrap">
-    <div v-for="t in toasts" :key="t.id" class="toast" :class="t.type" :role="t.type === 'error' ? 'alert' : 'status'">
+    <div
+      v-for="t in toasts"
+      :key="t.id"
+      class="toast"
+      :class="t.type"
+      :role="t.type === 'error' ? 'alert' : 'status'"
+      @mouseenter="pauseToast(t.id)"
+      @mouseleave="resumeToast(t.id)"
+    >
       <span class="t-ico">
         <svg v-if="t.type === 'success'" viewBox="0 0 16 16" width="13" height="13">
           <circle cx="8" cy="8" r="6.6" fill="none" stroke="currentColor" stroke-width="1.3" />

@@ -19,7 +19,7 @@ describe('AppHeader（拆分后）', () => {
       props: { serverOk: false, pinned: false, docked: false, theme: 'dark', hasWindowCtl: false },
     })
     expect(wrapper.findAll('button.icon-btn')).toHaveLength(3) // 记录 / 设置 / 主题
-    expect(wrapper.get('button[aria-label="切换主题"]').attributes('title')).toBe('切换到浅色主题')
+    expect(wrapper.get('button[aria-label="切换到浅色主题"]').attributes('title')).toBe('切换到浅色主题')
     // 离线状态点带文字说明
     expect(wrapper.get('.dot').text()).toBe('离线')
     expect(wrapper.get('.dot').classes()).toContain('off')
@@ -29,9 +29,9 @@ describe('AppHeader（拆分后）', () => {
     const wrapper = mount(AppHeader, {
       props: { serverOk: true, pinned: true, docked: false, theme: 'light', hasWindowCtl: true },
     })
-    await wrapper.get('button[aria-label="置顶窗口"]').trigger('click')
+    await wrapper.get('button[aria-label="取消置顶"]').trigger('click')
     await wrapper.get('button[aria-label="贴边隐藏"]').trigger('click')
-    await wrapper.get('button[aria-label="切换主题"]').trigger('click')
+    await wrapper.get('button[aria-label="切换到深色主题"]').trigger('click')
     expect(wrapper.emitted('toggle-pin')).toHaveLength(1)
     expect(wrapper.emitted('toggle-dock')).toHaveLength(1)
     expect(wrapper.emitted('toggle-theme')).toHaveLength(1)

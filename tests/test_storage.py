@@ -131,6 +131,37 @@ def test_save_image_rejects_renamed_psd(tmp_path, monkeypatch):
     assert [p for p in tmp_path.rglob("*") if p.is_file()] == []
 
 
+def test_tiff_gets_jpeg_thumbnail_and_full_preview(tmp_path, monkeypatch):
+    """TIFF 原图允许归档，但浏览器不能直接解码：缩略图与预览都必须是 JPEG。"""
+    from PIL import Image
+
+    monkeypatch.setattr(storage, "IMAGES_DIR", tmp_path)
+    buf = BytesIO()
+    Image.new("RGB", (900, 600), (30, 120, 200)).save(buf, "TIFF")
+    buf.seek(0)
+    image_path, thumb_path, name = storage.save_image(
+        FileStorage(stream=buf, filename="扫描件.tif"), date.today()
+    )
+
+    assert name == "扫描件.tif"
+    assert image_path.endswith(".tif")
+    assert thumb_path.endswith("_thumb.jpg")
+    with Image.open(tmp_path / thumb_path) as thumb:
+        assert thumb.format == "JPEG" and thumb.width == 480
+
+    preview = storage.image_preview_bytes(tmp_path / image_path)
+    with Image.open(BytesIO(preview)) as full:
+        assert full.format == "JPEG" and full.width == 900
+
+
+def test_jpeg_preview_keeps_original_bytes(tmp_path, monkeypatch):
+    monkeypatch.setattr(storage, "IMAGES_DIR", tmp_path)
+    original = b"\xff\xd8original-jpeg-bytes"
+    path = tmp_path / "a.jpg"
+    path.write_bytes(original)
+    assert storage.image_preview_bytes(path) == original
+
+
 def test_save_image_accepts_real_image(tmp_path, monkeypatch):
     """正常图片照旧：这次改动不能把真图挡在门外"""
     from PIL import Image

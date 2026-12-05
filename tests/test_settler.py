@@ -309,7 +309,11 @@ def test_startup_reconcile_reports_what_it_found(data_dir, cfg, caplog):
 
 # ========== 装配：main() 必须真的把结算拉起来 ==========
 def test_sidecar_main_starts_task_settler(monkeypatch):
-    """这一行被重构掉，前面所有兜底（启动对账 + 后台扫描）就都不存在了"""
+    """这一行被重构掉，前面所有兜底（启动对账 + 后台扫描）就都不存在了。
+
+    main() 会真的探测默认端口；开发客户端正在运行时不能因此误报失败，
+    这个用例只验证装配，不验证端口占用（后者有独立测试）。
+    """
     from types import SimpleNamespace
 
     from client.sidecar import server as sc_server
@@ -318,23 +322,7 @@ def test_sidecar_main_starts_task_settler(monkeypatch):
     monkeypatch.setattr(settler, "start_settler", lambda f, **kw: started.append(f) is None or True)
     monkeypatch.setattr(sc_server, "_attach_file_logger", lambda _name: None)
     monkeypatch.setattr(sc_server, "create_sidecar", lambda: SimpleNamespace(run=lambda **_kw: None))
-
-    sc_server.main()
-
-    assert started, "sidecar 启动时没有拉起任务结算：关窗丢记录的问题会原样回来"
-
-
-# ========== 装配：main() 必须真的把结算拉起来 ==========
-def test_sidecar_main_starts_task_settler(monkeypatch):
-    """这一行被重构掉，前面所有兜底（启动对账 + 后台扫描）就都不存在了"""
-    from types import SimpleNamespace
-
-    from client.sidecar import server as sc_server
-
-    started: list = []
-    monkeypatch.setattr(settler, "start_settler", lambda f, **kw: started.append(f) is None or True)
-    monkeypatch.setattr(sc_server, "_attach_file_logger", lambda _name: None)
-    monkeypatch.setattr(sc_server, "create_sidecar", lambda: SimpleNamespace(run=lambda **_kw: None))
+    monkeypatch.setattr(sc_server, "probe_port", lambda _port: "")
 
     sc_server.main()
 

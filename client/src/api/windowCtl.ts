@@ -34,7 +34,7 @@ export async function setMainDock(side: DockSide): Promise<void> {
   await tg()?.core.invoke('set_main_dock', { side })
 }
 
-/** 主窗贴到"离得最近的那一条屏缘"：贴哪边不让人选，跟 QQ 隐藏一样由距离决定 */
+/** 主窗贴到"离得最近的那一条屏缘"：贴哪边不让人选，由距离决定 */
 export async function dockMainNearest(): Promise<void> {
   await tg()?.core.invoke('dock_main_nearest')
 }

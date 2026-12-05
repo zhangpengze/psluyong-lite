@@ -22,16 +22,16 @@ const filenameSample = computed(
 
 <template>
   <div class="field">
-    <label>JPG 质量（1-12）</label>
+    <label for="generate-quality">JPG 质量（1-12）</label>
     <div class="slider-row">
-      <input v-model.number="form.jpg_quality" type="range" min="1" max="12" step="1" aria-label="JPG 质量（1-12）" />
+      <input id="generate-quality" v-model.number="form.jpg_quality" type="range" min="1" max="12" step="1" aria-label="JPG 质量（1-12）" />
       <span class="range-val">{{ form.jpg_quality }}</span>
     </div>
     <div class="hint">数字越大越清晰、文件也越大；10 以上肉眼差别不大</div>
   </div>
   <div class="field">
-    <label>图片命名</label>
-    <div class="chip-row">
+    <label id="generate-filename-label">图片命名</label>
+    <div class="chip-row" role="group" aria-labelledby="generate-filename-label">
       <button
         v-for="opt in FILENAME_OPTIONS"
         :key="opt.value"
@@ -54,8 +54,8 @@ const filenameSample = computed(
     <div class="hint">开：生成成功后自动清空作者和标题，方便连续录入；关：保留内容便于修改重试</div>
   </div>
   <div class="field">
-    <label>合作伙伴名单（一行一个）</label>
-    <textarea v-model="partnersText" rows="4" placeholder="华东出版社&#10;南方文化" aria-label="合作伙伴名单（一行一个）" />
+    <label for="generate-partners">合作伙伴名单（一行一个）</label>
+    <textarea id="generate-partners" v-model="partnersText" rows="4" placeholder="华东出版社&#10;南方文化" aria-label="合作伙伴名单（一行一个）" />
     <div class="hint">录用页的合作伙伴从这里选，按需要自己增删，保存后生效</div>
   </div>
 </template>

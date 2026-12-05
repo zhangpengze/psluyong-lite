@@ -23,8 +23,10 @@ import SettingsPanel from './components/SettingsPanel.vue'
 import ToastHost from './components/ToastHost.vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
 import { isServerUrlConfigured } from './utils/validate'
+import { shouldCloseStatusDetail } from './utils/statusDetail'
 
 const { confirm } = useConfirm()
+const statusDetailOpen = ref(false)
 
 // ==================== 三块外壳状态各自成器 ====================
 // 路由（hash 分发三窗口）、主题、sidecar 数据、窗口控制、主窗高度自适应
@@ -51,6 +53,11 @@ const {
 const generating = computed(() => formBusy.value || serverBusy.value)
 watch(generating, (v) => {
   if (hasTauri()) setGenerating(v).catch(() => {})
+})
+
+// 异常全部消失后底栏会隐藏；把展开状态收好，避免下次再出现异常时自动弹开旧详情
+watch([pendingBlocked, unsynced, deadCount], ([blocked, unsyncedCount, dead]) => {
+  if (shouldCloseStatusDetail(blocked, unsyncedCount, dead)) statusDetailOpen.value = false
 })
 
 const {
@@ -216,7 +223,11 @@ onMounted(async () => {
       @toggle-theme="toggleTheme"
     />
 
-    <main id="main" class="body" :class="{ bare: route !== 'main' }">
+    <main
+      id="main"
+      class="body"
+      :class="{ bare: route !== 'main', 'settings-body': route === 'settings' && !booting && !loadError }"
+    >
       <!-- 启动中：虚线圆旋转，比静态圆更像"还活着"；spin keyframes 与搜索刷新共用 -->
       <div v-if="booting" class="empty booting">
         <span class="e-ico">
@@ -276,6 +287,7 @@ onMounted(async () => {
           :templates="templates"
           :partners="partners"
           @stats="onHistoryStats"
+          @open-settings="openAux('settings')"
         />
 
         <SettingsPanel
@@ -296,19 +308,36 @@ onMounted(async () => {
       class="statusbar"
     >
       <span class="me" :title="cfg?.employee_name || ''">{{ cfg?.employee_name || '未设置姓名' }}</span>
-      <span v-if="!serverOk">服务器离线</span>
-      <span v-if="pending > 0">待补传 {{ pending }} 条</span>
-      <!-- 配置受阻（Key/地址错）单独说清楚：旧版这些记录会被静默删掉，
-           员工只看到"待补传"归零以为成功了。现在记录留着，原因是配置。 -->
-      <span v-if="pendingBlocked > 0" class="blocked" :title="blockedHint">
-        其中 {{ pendingBlocked }} 条因配置受阻
-      </span>
-      <!-- 跑完了却连离线队列都没进：正常情况下永远不出现，出现就必须让员工看见 -->
-      <span v-if="unsynced > 0" class="dead" :title="unsyncedHint">待补报 {{ unsynced }} 次</span>
-      <span v-if="deadCount > 0" class="dead" :title="deadHint">死信 {{ deadCount }} 条</span>
+      <span v-if="!serverOk" class="status-summary">服务器离线</span>
+      <span v-if="pending > 0" class="status-summary">待补传 {{ pending }} 条</span>
+      <span v-if="unsynced > 0" class="dead status-summary">待补报 {{ unsynced }} 次</span>
+      <span v-if="deadCount > 0" class="dead status-summary">死信 {{ deadCount }} 条</span>
+      <!-- 受阻原因较长，默认不挤在底栏；点「详情」展开完整说明与处理入口 -->
+      <button
+        v-if="pendingBlocked > 0 || unsynced > 0 || deadCount > 0"
+        type="button"
+        class="status-detail-btn"
+        :aria-expanded="statusDetailOpen"
+        @click="statusDetailOpen = !statusDetailOpen"
+      >{{ statusDetailOpen ? '收起' : '详情' }}</button>
       <div class="spacer" />
-      <a v-if="pending > 0" class="link" role="button" tabindex="0" @click="flushQueue(true)" @keydown.enter.prevent="flushQueue(true)">立即补传</a>
-      <a v-if="deadCount > 0" class="dead-link" role="button" tabindex="0" @click="retryDead" @keydown.enter.prevent="retryDead">重试死信</a>
+      <button v-if="pending > 0" type="button" class="link status-action" @click="flushQueue(true)">立即补传</button>
+      <button v-if="deadCount > 0" type="button" class="dead-link status-action" @click="retryDead">重试死信</button>
+      <div v-if="statusDetailOpen" class="status-detail">
+        <div v-if="pendingBlocked > 0" class="sd-item blocked">
+          <b>{{ pendingBlocked }} 条因配置问题无法补传</b>
+          <span>{{ blockedHint }}</span>
+          <button type="button" class="link" @click="openAux('settings')">去检查账号设置</button>
+        </div>
+        <div v-if="unsynced > 0" class="sd-item dead">
+          <b>{{ unsynced }} 次记录尚未补报</b>
+          <span>{{ unsyncedHint }}</span>
+        </div>
+        <div v-if="deadCount > 0" class="sd-item dead">
+          <b>{{ deadCount }} 条已转入本地死信留档</b>
+          <span>{{ deadHint }}</span>
+        </div>
+      </div>
     </footer>
   </div>
 

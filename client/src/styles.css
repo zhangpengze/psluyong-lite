@@ -30,12 +30,14 @@
 
   --text: #e9eef9;
   --muted: #8d9ab5;
-  --faint: #737e9d; /* 对比度修复：在 --surface-solid (#101524) 上原 #717e9a 仅 4.46:1 差一点过 AA，微调至 4.50:1；--bg 上仍 4.74:1，且比 --muted 暗，视觉层级不变 */
+  --faint: #8794ae; /* 10–11px 弱文字也要过 AA：在亮填充/悬停表面上约 5.3:1，不能只按纯色底计算 */
 
   --primary: #4d86ff;
-  --primary-hover: #6c9dff;
+  --primary-hover: #3f78ee;
   --primary-soft: rgba(77, 134, 255, 0.15);
-  --on-primary: #ffffff;
+  /* 深色主题的亮蓝底配深色字（约 5.5:1），白字在同款渐变上只有 3.4:1 */
+  --on-primary: #071225;
+  --control-knob: #ffffff;
 
   --ok: #3ddc97;
   --ok-soft: rgba(61, 220, 151, 0.13);
@@ -87,6 +89,7 @@
   --primary-hover: #1b45c4;
   --primary-soft: rgba(29, 78, 216, 0.1);
   --on-primary: #ffffff;
+  --control-knob: #ffffff;
 
   --ok: #157347;
   --ok-soft: rgba(21, 115, 71, 0.1);
@@ -237,7 +240,7 @@ a {
   background: linear-gradient(135deg, var(--primary), var(--logo-end));
   display: grid;
   place-items: center;
-  color: var(--on-primary);
+  color: #ffffff;
   font-size: 11px;
   font-weight: 700;
   flex: 0 0 auto;
@@ -281,6 +284,9 @@ a {
   background: var(--primary);
   border-color: var(--primary);
   color: var(--on-primary);
+}
+:root[data-theme='light'] .h-logo {
+  color: #ffffff;
 }
 
 /* 服务器状态：正常只显示圆点（悬停有说明），离线才显字 */
@@ -554,7 +560,7 @@ textarea::placeholder {
   font-size: 13px;
   font-weight: 700;
   padding: 8px 10px;
-  border: 1px solid var(--primary);
+  border: 1px solid color-mix(in srgb, var(--primary) 72%, #000 28%);
   border-radius: 8px;
   background: linear-gradient(135deg, var(--primary-hover), var(--primary));
   color: var(--on-primary);
@@ -575,7 +581,7 @@ textarea::placeholder {
   inset: 0 auto 0 0;
   width: 100%;
   transform-origin: left center;
-  background: rgba(255, 255, 255, 0.22);
+  background: color-mix(in srgb, var(--on-primary) 16%, transparent);
   /* 用 scaleX 而不是 width：只动画 transform，不触发布局重排，按钮文案不会被挤动 */
   transition: transform 0.4s ease;
 }
@@ -605,6 +611,19 @@ textarea::placeholder {
 }
 .btn:disabled kbd {
   opacity: 0.4;
+}
+/* 禁用原因：常驻一行，高度固定；没有文案时用 nbsp 占位，避免主按钮上下移动 */
+.form-hint {
+  min-height: 16px;
+  padding: 0 2px;
+  font-size: 10.5px;
+  line-height: 16px;
+  color: var(--muted);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.form-hint.warn {
+  color: var(--warn);
 }
 /* 等太久时主按钮变「取消生成」：红描边而不是实心红——
    实心红看着像"确认执行危险操作"，这里只是给员工一个脱身出口 */
@@ -870,6 +889,37 @@ kbd {
   font-size: 10.5px;
   color: var(--warn);
   line-height: 1.6;
+}
+/* 失败详情：允许选中、换行，不再只能靠鼠标悬停看 title */
+.rb-error-detail {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  margin-top: -2px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--err) 30%, transparent);
+  border-radius: 9px;
+  background: var(--err-soft);
+  animation: rise 0.18s ease both;
+}
+.rb-error-full {
+  max-width: 100%;
+  color: var(--err);
+  font-size: 11.5px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.rb-copy-error {
+  flex: 0 0 auto;
+  color: var(--err);
+  font-weight: 600;
+}
+.rbar .rb-detail-toggle {
+  width: 22px;
 }
 
 /* ============ 历史列表 ============ */
@@ -1215,6 +1265,20 @@ kbd {
   font-size: 11.5px;
   margin-top: 2px;
 }
+.lightbox .lb-open {
+  margin-top: 7px;
+  padding: 4px 11px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--on-scrim);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.lightbox .lb-open:hover {
+  background: rgba(255, 255, 255, 0.2);
+}
 .lightbox .lb-close {
   position: absolute;
   top: 12px;
@@ -1247,6 +1311,7 @@ kbd {
 
 /* ============ 底部状态栏 ============ */
 .statusbar {
+  position: relative;
   flex: 0 0 auto;
   padding: 5px 10px;
   background: var(--surface-solid);
@@ -1255,24 +1320,94 @@ kbd {
   color: var(--muted);
   display: flex;
   align-items: center;
-  gap: 6px;
-  white-space: nowrap;
+  flex-wrap: wrap;
+  gap: 4px 6px;
   min-height: 22px;
 }
 .statusbar .spacer {
-  flex: 1;
+  flex: 1 1 auto;
 }
 .statusbar .me {
   color: var(--text);
   font-weight: 700;
-  max-width: 9em;
+  max-width: 7em;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.status-summary {
+  white-space: nowrap;
+}
+.status-action,
+.status-detail-btn {
+  position: relative;
+  z-index: 1;
+  min-height: 22px;
+  padding: 1px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  white-space: nowrap;
 }
 .statusbar .link {
   color: var(--primary);
   cursor: pointer;
   font-weight: 600;
+  text-decoration: none;
+}
+.statusbar .link:hover {
+  text-decoration: underline;
+}
+.status-detail-btn {
+  color: var(--muted);
+  cursor: pointer;
+}
+.status-detail-btn:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+/* 详情浮层从底栏向上展开，不把主窗越撑越高；窄窗里宽度不超过视口 */
+.status-detail {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: calc(100% + 6px);
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: min(320px, 60vh);
+  overflow-y: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 11px;
+  background: var(--surface-solid);
+  box-shadow: var(--shadow);
+  white-space: normal;
+  animation: rise 0.18s ease both;
+}
+.sd-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+.sd-item b {
+  font-size: 12px;
+}
+.sd-item span {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.sd-item.blocked b,
+.sd-item.blocked .link {
+  color: var(--primary);
+}
+.sd-item.dead b {
+  color: var(--warn);
 }
 .statusbar .dead {
   padding: 1px 7px;
@@ -1319,6 +1454,7 @@ kbd {
 }
 .toast {
   pointer-events: auto;
+  cursor: default;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1340,9 +1476,21 @@ kbd {
 }
 .toast .t-text {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+/* 错误可能带完整处理建议：完整换行显示，而不是省略后 8 秒消失 */
+.toast.error {
+  align-items: flex-start;
+  border-radius: 12px;
+}
+.toast.error .t-ico {
+  margin-top: 2px;
+}
+.toast.error .t-text {
+  white-space: normal;
+  user-select: text;
+  -webkit-user-select: text;
 }
 .toast.success {
   border-left-color: var(--ok);
@@ -1513,6 +1661,28 @@ kbd {
    读起来是"一页设置"，而不是"一张小卡片浮在窗口上"。 */
 .set > .card {
   flex: 1 0 auto;
+}
+/* 设置窗：标签与保存栏固定，只有分组卡片内部滚动。
+   保存栏出现时不再把诊断行顶到视口外，也不会盖住最后一个字段。 */
+.body.settings-body {
+  overflow: hidden;
+}
+.settings-body .set {
+  min-height: 0;
+  height: 100%;
+}
+.settings-body .set > .card {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  scroll-padding-bottom: 12px;
+}
+.settings-body .save-bar {
+  position: static;
+  flex: 0 0 auto;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
 }
 
 /* 一行胶囊型单选（图片命名 / 贴边方向）：替掉原来一排 55px 高的卡片式单选 */
@@ -1716,7 +1886,7 @@ button.link {
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: var(--on-primary);
+  background: var(--control-knob);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
   transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -1752,7 +1922,7 @@ button.link {
   height: 16px;
   border-radius: 50%;
   background: var(--primary);
-  border: 2px solid var(--on-primary);
+  border: 2px solid var(--control-knob);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
   cursor: pointer;
 }
@@ -1966,9 +2136,9 @@ button.link {
 .rec-head,
 .rec-main {
   display: grid;
-  /* 时间列 104px：从「10-23 14:22」改成「2026-10-23 14:22」要 16 个字符，
-     窄了就会换行或者被省略号切掉年份——那正是要修的问题 */
-  grid-template-columns: 104px minmax(170px, 1fr) 68px 100px 80px 46px 46px 54px;
+  /* 日期/时刻两行显示，时间列从 104px 收到 82px，把宽度让给标题；
+     年份仍完整保留，不回到跨年歧义的老问题 */
+  grid-template-columns: 82px minmax(190px, 1fr) 68px 100px 80px 46px 46px 54px;
   align-items: center;
   gap: 10px;
 }
@@ -2005,10 +2175,18 @@ button.link {
   min-height: 46px;
 }
 .rec-time {
-  font-size: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 10.5px;
+  line-height: 1.35;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+.rec-time .rt-clock {
+  color: var(--faint);
+  font-size: 10px;
 }
 /* 标题列：缩略图 + 标题（失败行在标题下面补一行原因） */
 .rec-c-title {
@@ -2060,11 +2238,29 @@ button.link {
   white-space: nowrap;
 }
 .rec-err {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
   font-size: 10.5px;
+  line-height: 1.45;
   color: var(--err);
+  text-align: left;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  cursor: pointer;
+}
+.rec-err:hover {
+  text-decoration: underline;
+}
+.rec-err.expanded {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
 }
 /* 作者 / 模板 / 合作伙伴三列同一套省略规则：宽度固定，超了打点，悬停看全名。
    三列都用次要色——标题才是这张表的主键，作者只是用来定位"这是谁的单"，
@@ -2142,7 +2338,7 @@ button.link {
 @media (max-width: 780px) {
   .rec-head,
   .rec-main {
-    grid-template-columns: 104px minmax(140px, 1fr) 64px 92px 46px 46px 50px;
+    grid-template-columns: 82px minmax(150px, 1fr) 64px 92px 46px 46px 50px;
   }
   .rec-pt {
     display: none;
@@ -2151,16 +2347,70 @@ button.link {
 @media (max-width: 640px) {
   .rec-head,
   .rec-main {
-    grid-template-columns: 104px minmax(120px, 1fr) 60px 46px 46px 48px;
+    grid-template-columns: 82px minmax(130px, 1fr) 60px 46px 46px 48px;
   }
   .rec-tpl {
     display: none;
+  }
+}
+/* 窗口允许拖到 560px 宽；再窄时保留标题/作者/状态，耗时与复制操作收进标题行下方，
+   避免固定列宽总和超过容器后把「操作」列裁出视口。 */
+@media (max-width: 600px) {
+  .rec-head {
+    display: none;
+  }
+  .rec-main {
+    grid-template-columns: 82px minmax(120px, 1fr) 56px 46px 48px;
+    gap: 8px;
+    padding: 8px 10px;
+  }
+  .rec-ms {
+    display: none;
+  }
+  .rec-act {
+    justify-content: center;
+  }
+  .rec-act .link {
+    min-height: 24px;
+    display: inline-flex;
+    align-items: center;
+    opacity: 1;
+  }
+  .rec-foot {
+    flex-wrap: wrap;
+    gap: 6px 12px;
   }
 }
 
 /* 独立窗口的内容区：没有主窗的头部/底栏，留白靠这里自己撑 */
 .body.bare {
   padding: 12px;
+}
+
+/* ============ 触屏 / 无 hover：低频操作不能永远藏在悬停里 ============ */
+@media (hover: none) {
+  .tpl-del,
+  .rec-act .link {
+    opacity: 1;
+  }
+  .icon-btn,
+  .rbar .rb-btn,
+  .secret-wrap .sec-btn,
+  .search .s-clear,
+  .tpl-del {
+    width: 28px;
+    height: 28px;
+  }
+  .range-chip,
+  .fchip,
+  .status-action,
+  .status-detail-btn {
+    min-height: 26px;
+  }
+  .dclear {
+    width: 22px;
+    height: 22px;
+  }
 }
 
 /* ============ 动效降级 ============ */

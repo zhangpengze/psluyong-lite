@@ -102,6 +102,37 @@ def test_thumb_has_cache_header(client, clean_db, sample_image):
     assert "604800" not in full.headers.get("Cache-Control", "")
 
 
+def test_tiff_preview_route_returns_browser_decodable_jpeg(client, clean_db):
+    from io import BytesIO
+    from PIL import Image
+
+    buf = BytesIO()
+    Image.new("RGB", (800, 500), (10, 90, 160)).save(buf, "TIFF")
+    buf.seek(0)
+    resp = client.post(
+        "/api/v1/records",
+        data={
+            "employee_name": "张三",
+            "template_name": "扫描模板",
+            "author": "李四",
+            "title": "TIFF 预览",
+            "image": (buf, "scan.tiff"),
+        },
+        headers=AUTH,
+        content_type="multipart/form-data",
+    )
+    assert resp.status_code == 201, resp.get_data(as_text=True)
+    rid = resp.get_json()["data"]["id"]
+
+    preview = client.get(f"/api/v1/records/{rid}/image?preview=1", headers=AUTH)
+    assert preview.status_code == 200
+    assert preview.mimetype == "image/jpeg"
+    assert preview.data[:2] == b"\xff\xd8"
+
+    original = client.get(f"/api/v1/records/{rid}/image", headers=AUTH)
+    assert original.mimetype == "image/tiff"
+
+
 def test_future_work_date_rejected(client, clean_db, sample_image):
     future = (date.today() + timedelta(days=30)).isoformat()
     resp = client.post(

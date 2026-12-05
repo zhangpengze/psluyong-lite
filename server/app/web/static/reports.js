@@ -15,7 +15,7 @@
 
       var ok = await confirmDialog({
         title: '重推 ' + day + ' 的日报？',
-        message: '会重新生成该日日报并推送到配置的 QQ 群。推送失败也不会影响已存档的内容。',
+        message: '会重新生成该日日报并向已配置的推送通道发送。推送失败也不会影响已存档的内容。',
         okText: '推送',
         danger: false
       });

@@ -6,7 +6,7 @@
  * 字段本身由 RecordForm 持有，这里只负责读写与提示。
  */
 
-import { nextTick, onMounted, watch, type Ref } from 'vue'
+import { nextTick, onMounted, ref, watch, type Ref } from 'vue'
 import type { ClientConfig, TemplateItem } from '../api/sidecar'
 import { useDraft } from './useDraft'
 import { useToast } from './useToast'
@@ -18,12 +18,16 @@ interface RecordDraftOptions {
   title: Ref<string>
   config: () => ClientConfig | null
   templates: () => TemplateItem[]
+  /** 模板列表是否已成功加载：未加载时不能把空列表当成"模板已全部删除" */
+  templatesLoaded: () => boolean | undefined
   /** 把焦点送回作者框（打开就能打字，少一次点击） */
   focusAuthor: () => void
 }
 
 export function useRecordDraft(opts: RecordDraftOptions) {
   const { toast } = useToast()
+  /** 上次记住/当前选中的模板已不在列表里：提示一次，不静默清空让员工摸不着头脑 */
+  const templateMissing = ref(false)
 
   const draft = useDraft('record', () => ({
     template_id: opts.templateId.value,
@@ -44,12 +48,28 @@ export function useRecordDraft(opts: RecordDraftOptions) {
   )
 
   watch(
-    () => opts.templates(),
-    (list) => {
-      if (opts.templateId.value && list.some((t) => t.id === opts.templateId.value)) return
-      if (!opts.templateId.value && list.length === 1) opts.templateId.value = list[0].id
+    // last_template_id 也列入依赖：配置比模板列表晚到时，要重新校验这次自动选择
+    () => [opts.templates(), opts.templatesLoaded(), opts.config()?.last_template_id] as const,
+    ([list, loaded]) => {
+      // 列表已经有内容就不必再等 loaded 标志（旧测试/局部调用可能不传它）；
+      // 只有"空列表 + 尚未加载成功"才必须等，不能把加载中误判成模板被删光。
+      if (loaded === false && list.length === 0) return
+      const current = opts.templateId.value
+      if (current && list.some((t) => t.id === current)) {
+        templateMissing.value = false
+        return
+      }
+      // 列表刷新/模板被删除后，旧 ID 不能继续留在 <select> 里：浏览器会显示
+      // 空白，而提交逻辑若只判断"非空"，员工填完所有内容才会收到模板错误。
+      if (current) templateMissing.value = true
+      opts.templateId.value = list.length === 1 ? list[0].id : ''
     },
+    { immediate: true },
   )
+
+  function onTemplateChange() {
+    templateMissing.value = false
+  }
 
   /**
    * 草稿恢复提示只在「本次运行」弹一次。
@@ -86,5 +106,5 @@ export function useRecordDraft(opts: RecordDraftOptions) {
     if (!opts.author.value) nextTick(() => opts.focusAuthor())
   })
 
-  return { clearDraft: draft.clear }
+  return { clearDraft: draft.clear, templateMissing, onTemplateChange }
 }

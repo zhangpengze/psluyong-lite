@@ -33,7 +33,7 @@ jobs:
       # 密钥文件门禁：.env 及其任何变体（.env.local/.env.bak.ci/.env.prod）一律
       # 不得入库，只放行模板。真实事故：为复现「CI 没有 .env」执行
       # cp .env .env.bak.ci，该文件被 git add -A 带进提交并推到公开仓库，
-      # SECRET_KEY/API_KEY/ADMIN_PASSWORD/NAPCAT_TOKEN 暴露约 2 分钟。
+      # SECRET_KEY/API_KEY/ADMIN_PASSWORD 暴露约 2 分钟。
       - name: Secret file guard
         if: runner.os == 'Linux'
         shell: bash

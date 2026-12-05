@@ -16,11 +16,24 @@ const props = defineProps<{
   custom: boolean
   /** 快捷区间档位（非 all 时补一句提示） */
   range: string
+  /** 未填写姓名时服务端会直接返回空列表，必须和"确实没有记录"区分开 */
+  /** null = 配置尚未到达，不能误判为"未填姓名" */
+  employeeName?: string | null
 }>()
-const emit = defineEmits<{ reload: []; 'clear-filters': [] }>()
+const emit = defineEmits<{ reload: []; 'clear-filters': []; 'need-settings': [] }>()
 
 const hasError = computed(() => !props.loading && !!props.error)
-const isEmpty = computed(() => !props.loading && !props.error && props.emptyTotal)
+const needsName = computed(
+  () =>
+    !props.loading &&
+    !props.error &&
+    props.emptyTotal &&
+    props.employeeName != null &&
+    !props.employeeName.trim(),
+)
+const isEmpty = computed(
+  () => !props.loading && !props.error && props.emptyTotal && !needsName.value,
+)
 const isFiltered = computed(() => !props.loading && !props.error && !props.emptyTotal && props.emptyFiltered)
 </script>
 
@@ -54,6 +67,18 @@ const isFiltered = computed(() => !props.loading && !props.error && !props.empty
     <div class="head"><span class="ico">!</span>{{ error }}</div>
     <div>可能是服务器离线。记录不会丢，恢复后自动补传；也可回到主窗口点「立即补传」。</div>
     <button class="btn ghost sm mt-3" @click="emit('reload')">重新加载</button>
+  </div>
+
+  <div v-else-if="needsName" class="empty" role="status">
+    <span class="e-ico">
+      <svg viewBox="0 0 16 16" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round">
+        <circle cx="8" cy="5.2" r="2.3" />
+        <path d="M3.4 13.2c.5-2.3 2.3-3.5 4.6-3.5s4.1 1.2 4.6 3.5" />
+      </svg>
+    </span>
+    <span class="e-main">先填写姓名，才能查询你的记录</span>
+    <span class="e-sub">主管后台按姓名归集工作量。请到「设置 → 账号」填写并保存，再回到这里。</span>
+    <button class="btn ghost sm" @click="emit('need-settings')">去设置</button>
   </div>
 
   <div v-else-if="isEmpty" class="empty" role="status">

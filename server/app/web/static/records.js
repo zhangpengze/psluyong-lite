@@ -94,7 +94,8 @@
       view.className = 'btn ghost sm';
       view.textContent = '查看原图';
       view.addEventListener('click', function () {
-        openLightbox('/api/v1/records/' + d.id + '/image', d.author + '《' + d.title + '》');
+        // TIFF 等浏览器不能原生解码的格式由服务端 preview=1 转 JPEG；JPEG/PNG 仍返回原字节
+        openLightbox('/api/v1/records/' + d.id + '/image?preview=1', d.author + '《' + d.title + '》');
       });
       actions.appendChild(view);
     }

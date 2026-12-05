@@ -18,6 +18,7 @@ from ..audit import log_action
 from ..auth import admin_required, api_key_required, api_or_session, csrf_protect, current_user
 from ..models import STATUS_FAILED, STATUS_SUCCESS
 from ..services import records_lifecycle, records_read, records_service
+from .. import storage
 from ..storage import ImageValidationError, resolve_image_path
 from ..timeutil import business_today
 from ..upload_guard import upload_guard
@@ -237,7 +238,18 @@ def get_record_image(record_id: int):
         logger.warning("图片文件缺失: record=%s stored=%s resolved=%s", record_id, stored, file_path)
         return jsonify({"ok": False, "error": "图片文件已丢失"}), 404
 
-    resp = send_file(file_path, conditional=True)
+    # TIFF 原图浏览器不能解码：?preview=1 返回 JPEG；不带 preview 仍是原始归档文件。
+    if request.args.get("preview") == "1" and not storage.is_browser_native_image(file_path):
+        from io import BytesIO
+
+        try:
+            preview = storage.image_preview_bytes(file_path)
+        except Exception as e:  # noqa: BLE001 - 坏图/不支持的编码不能把详情页打成 500
+            logger.warning("生成图片预览失败: record=%s path=%s err=%s", record_id, file_path, e)
+            return jsonify({"ok": False, "error": "图片预览生成失败，可下载原图查看"}), 422
+        resp = send_file(BytesIO(preview), mimetype="image/jpeg", conditional=True)
+    else:
+        resp = send_file(file_path, conditional=True)
     # 缩略图内容按 record id 永恒不变，让浏览器直接吃缓存：翻页/刷新时
     # 少发 20 个条件请求，列表体感立刻不同。private 是防止中间代理
     # 把内网成品图缓存给没登录的人。

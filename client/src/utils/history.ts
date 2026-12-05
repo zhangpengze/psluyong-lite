@@ -32,6 +32,12 @@ export function formatTime(iso: string): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
 }
 
+/** 表格时间拆成两行：日期保留完整年份，时钟单独一行，给标题列让出宽度 */
+export function formatTimeParts(iso: string): { date: string; time: string } {
+  const [date, time = ''] = formatTime(iso).split(' ')
+  return { date, time }
+}
+
 /** 本地日期键，用于按天分组 */
 export function dateKey(iso: string): string {
   const d = parseTime(iso)

@@ -16,6 +16,9 @@ describe('isHttpUrl', () => {
     expect(isHttpUrl('httpblah')).toBe(false)
     expect(isHttpUrl('http:/x')).toBe(false)
     expect(isHttpUrl('ftp://host')).toBe(false)
+    expect(isHttpUrl('http://')).toBe(false)
+    expect(isHttpUrl('http://bad host')).toBe(false)
+    expect(isHttpUrl('http://192.168.1.10:8080/path?x=1')).toBe(true)
   })
 })
 

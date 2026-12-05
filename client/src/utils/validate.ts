@@ -5,10 +5,18 @@
 
 /** 服务器地址必须以 http:// 或 https:// 开头（与 sidecar conn_test 的判定保持一致，
  * 否则 "httpblah" 这类串能过前端保存校验） */
-const HTTP_URL_PREFIX = /^https?:\/\//i
+const HTTP_URL_PREFIX = /^https?:\/\/\S+$/i
 
 export function isHttpUrl(v: string): boolean {
-  return HTTP_URL_PREFIX.test(v.trim())
+  const raw = v.trim()
+  // URL 构造器会把 http:/x 自动纠正成 http://x，因此先保留协议双斜杠检查
+  if (!HTTP_URL_PREFIX.test(raw)) return false
+  try {
+    const url = new URL(raw)
+    return (url.protocol === 'http:' || url.protocol === 'https:') && !!url.hostname
+  } catch {
+    return false
+  }
 }
 
 /**

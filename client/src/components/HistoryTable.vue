@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import { ref, watch } from 'vue'
 import { api, type HistoryItem } from '../api/sidecar'
-import { formatTime } from '../utils/history'
+import { formatTimeParts } from '../utils/history'
 import { useToast } from '../composables/useToast'
 import { copyText } from '../utils/clipboard'
 
@@ -17,15 +18,28 @@ const props = defineProps<{
 const emit = defineEmits<{ 'toggle-day': [key: string]; view: [item: HistoryItem] }>()
 
 const { toast } = useToast()
+/** 展开的失败记录 id：默认只显示一行摘要，点开看完整错误；换区间后自动收起 */
+const expandedErrors = ref<Set<number>>(new Set())
+watch(
+  () => props.groups,
+  () => expandedErrors.value.clear(),
+)
+
+function toggleError(id: number) {
+  const next = new Set(expandedErrors.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  expandedErrors.value = next
+}
 
 /** 是否正只看这一天 */
 function isPickedDay(key: string): boolean {
   return props.dStart === key && props.dEnd === key
 }
 
-/** 列表行里的时间：带年（YYYY-MM-DD HH:mm），跨年也不会有歧义 */
-function fmtShort(iso: string): string {
-  return formatTime(iso)
+/** 列表行里的时间：日期、时刻分两行，完整年份不丢，还能给标题让出约 28px */
+function fmtShort(iso: string): { date: string; time: string } {
+  return formatTimeParts(iso)
 }
 
 function ms(processingMs?: number): string {
@@ -73,7 +87,10 @@ async function copyName(it: HistoryItem) {
       </div>
       <div v-for="it in g.list" :key="it.id" class="rec-row" :class="{ failed: it.status !== 'success' }">
         <div class="rec-main" role="row">
-          <span class="rec-time" role="cell">{{ fmtShort(it.created_at) }}</span>
+          <span class="rec-time" role="cell" :title="`${fmtShort(it.created_at).date} ${fmtShort(it.created_at).time}`">
+            <span class="rt-date">{{ fmtShort(it.created_at).date }}</span>
+            <span v-if="fmtShort(it.created_at).time" class="rt-clock">{{ fmtShort(it.created_at).time }}</span>
+          </span>
           <span class="rec-c-title" role="cell">
             <span
               class="rec-thumb"
@@ -88,7 +105,15 @@ async function copyName(it: HistoryItem) {
             </span>
             <span class="rec-title-wrap">
               <span class="rec-title-text" :title="it.title">{{ it.title || '(无标题)' }}</span>
-              <span v-if="it.status !== 'success' && it.error_message" class="rec-err" :title="it.error_message">{{ it.error_message }}</span>
+              <button
+                v-if="it.status !== 'success' && it.error_message"
+                type="button"
+                class="rec-err"
+                :class="{ expanded: expandedErrors.has(it.id) }"
+                :title="expandedErrors.has(it.id) ? '收起完整错误' : '展开完整错误'"
+                :aria-expanded="expandedErrors.has(it.id)"
+                @click.stop="toggleError(it.id)"
+              >{{ it.error_message }}</button>
             </span>
           </span>
           <span class="rec-author" role="cell" :title="it.author">{{ it.author || '—' }}</span>

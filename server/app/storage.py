@@ -115,7 +115,7 @@ def save_image(file_storage, work_date: date) -> tuple[str, str, str]:
         raise ImageValidationError("上传的文件不是有效图片") from e
 
     thumb_path = ""
-    if ext in ("jpg", "jpeg", "png"):
+    if ext in ("jpg", "jpeg", "png", "tif", "tiff"):
         try:
             from PIL import Image
 
@@ -131,6 +131,39 @@ def save_image(file_storage, work_date: date) -> tuple[str, str, str]:
             logger.warning("生成缩略图失败（回退用原图）: %s", e)
 
     return _to_stored(image_path), thumb_path, original_name
+
+
+def is_browser_native_image(path: Path) -> bool:
+    """JPEG/PNG 浏览器可直接显示；TIFF 等格式需要先转码。"""
+    return path.suffix.lower().lstrip(".") in {"jpg", "jpeg", "png"}
+
+
+def image_preview_bytes(path: Path) -> bytes:
+    """返回浏览器可显示的原图预览。
+
+    JPEG/PNG 保持原字节，避免二次压缩与额外 CPU；TIFF 转成 RGB JPEG。
+    转换失败时抛出让路由返回 404/422，而不是把无法解码的原图当预览发出去。
+    """
+    if is_browser_native_image(path):
+        return path.read_bytes()
+
+    from io import BytesIO
+
+    from PIL import Image, ImageOps
+
+    with Image.open(path) as img:
+        # 尊重 EXIF 方向，否则手机/扫描件预览可能横着
+        img = ImageOps.exif_transpose(img)
+        if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+            rgba = img.convert("RGBA")
+            background = Image.new("RGB", rgba.size, (255, 255, 255))
+            background.paste(rgba, mask=rgba.getchannel("A"))
+            img = background
+        else:
+            img = img.convert("RGB")
+        out = BytesIO()
+        img.save(out, "JPEG", quality=92, optimize=True)
+        return out.getvalue()
 
 
 def delete_image(image_path: str | None, thumb_path: str | None) -> None:

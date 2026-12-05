@@ -1,7 +1,7 @@
 # 绿联 NAS（UGOS Pro）/ 任意 Docker 主机部署 —— 服务端 + 日报
 #
 # 服务端不内置任何出站推送通道，只需容器能出网访问 443（如需接 webhook 告警）。
-# 老版本的 NapCat 桥接（host.docker.internal:13000）已删除，extra_hosts 也就不再需要了。
+# 旧版本的第三方桥接（host.docker.internal:13000）已删除，extra_hosts 也就不再需要了。
 #
 # 数据全部在 ./data（数据库 / 成品图 / 日报 / 备份），备份这个目录即可。
 #

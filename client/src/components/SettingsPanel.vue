@@ -45,7 +45,7 @@ const form = reactive<ClientConfig>({
   filename_rule: 'author_title',
   always_on_top: false,
   // dock_side 只为让表单凑齐 ClientConfig 的类型而保留在这里：
-  // 贴边方向已经不让人选了（拖到哪条屏缘就贴哪条，跟 QQ 隐藏一样），
+  // 贴边方向已经不让人选了（拖到哪条屏缘就贴哪条），
   // 这一项是"上次贴到哪边"的运行状态，界面不展示、不参与 dirty、也不保存。
   dock_side: '',
   auto_dock: true,
@@ -78,14 +78,26 @@ const TABS: { key: Tab; label: string }[] = [
   { key: 'advanced', label: '高级' },
 ]
 const tab = ref<Tab>('account')
+const cardEl = ref<HTMLElement | null>(null)
+// 卡片内部滚动后切到另一组，应从该组开头开始读，而不是沿用上一组的滚动位置
+watch(tab, async () => {
+  await nextTick()
+  cardEl.value?.scrollTo({ top: 0 })
+})
 /** config 是异步到的：等它到了再按"哪一项没配"决定落在哪一页 */
 let tabDecided = false
 
 const saving = ref(false)
+/** 本次保存请求发出时的表单快照：响应只规范化这期间没有再被编辑的字段 */
+let saveSnapshot: ClientConfig | null = null
+let partnersSnapshot = ''
+/** 最近一次保存校验失败的字段：内联提示与红框，改正后由子组件自然消失 */
+const invalidField = ref('')
 
 const templateCount = computed(() => props.templates.length)
 const nameOk = computed(() => form.employee_name.trim().length > 0)
 const urlOk = computed(() => isHttpUrl(form.server_url))
+const apiKeyOk = computed(() => form.api_key.trim().length > 0)
 
 /** 路径字段的完整路径判定与保存前拦截共用 utils/validate 的同一份规则 */
 const outputDirOk = computed(() => isWinAbsPath(form.output_dir))
@@ -148,7 +160,8 @@ watch(
  */
 const validations: { ok: () => boolean; field: string; tab: Tab; msg: string }[] = [
   { ok: () => nameOk.value, field: 'employee_name', tab: 'account', msg: '请填写你的姓名，主管后台按姓名统计' },
-  { ok: () => urlOk.value, field: 'server_url', tab: 'account', msg: '服务器地址应以 http:// 开头' },
+  { ok: () => urlOk.value, field: 'server_url', tab: 'account', msg: '请填写完整的服务器地址，例如 http://192.168.1.10:8080' },
+  { ok: () => apiKeyOk.value, field: 'api_key', tab: 'account', msg: '请填写 API Key（向主管索取）' },
   { ok: () => outputDirOk.value, field: 'output_dir', tab: 'advanced', msg: '输出目录不是完整路径，应以盘符（如 D:\\）开头' },
   { ok: () => templateDirOk.value, field: 'template_dir', tab: 'advanced', msg: '模板目录不是完整路径，应以盘符（如 D:\\）开头' },
   { ok: () => psPathOk.value, field: 'ps_path', tab: 'advanced', msg: 'Photoshop 路径不是完整路径，应以盘符（如 C:\\）开头' },
@@ -167,14 +180,18 @@ async function save() {
   if (saving.value) return
   for (const v of validations) {
     if (!v.ok()) {
+      invalidField.value = v.field
       flash(v.msg, 'error')
       tab.value = v.tab
       focusFirstError(v.field)
       return
     }
   }
+  invalidField.value = ''
 
   saving.value = true
+  saveSnapshot = { ...form }
+  partnersSnapshot = partnersText.value
   try {
     const res = await api.saveConfig({
       server_url: form.server_url.trim().replace(/\/+$/, ''),
@@ -202,6 +219,20 @@ async function save() {
       flash(res.error || '保存失败', 'error')
       return
     }
+    // 服务端会规范化字段（例如去掉服务器地址末尾斜杠）。响应只回填"请求发出后
+    // 没有继续编辑"的字段；若员工在保存途中又改了姓名等内容，不能用旧响应覆盖。
+    if (saveSnapshot) {
+      for (const key of Object.keys(res.config) as (keyof ClientConfig)[]) {
+        if (key === 'theme' || key === 'partners') continue
+        if (Object.is(form[key], saveSnapshot[key])) {
+          ;(form as Record<string, unknown>)[key] = res.config[key]
+        }
+      }
+    }
+    if (partnersText.value === partnersSnapshot) {
+      partnersText.value = (res.config.partners ?? []).join('\n')
+    }
+    invalidField.value = ''
     emit('saved', res.config)
     flash('已保存')
   } catch (e) {
@@ -285,25 +316,25 @@ async function handleDirtyClose() {
     </nav>
 
     <!-- 五个分组各拆一个子组件：卡片壳与切换留在这里 -->
-    <div v-if="tab === 'account'" class="card">
-      <AccountTab :form="form" :server-ok="serverOk" @submit="save" />
+    <div v-if="tab === 'account'" ref="cardEl" class="card">
+      <AccountTab :form="form" :server-ok="serverOk" :invalid-field="invalidField" @submit="save" />
     </div>
 
-    <div v-else-if="tab === 'templates'" class="card">
+    <div v-else-if="tab === 'templates'" ref="cardEl" class="card">
       <TemplatesTab :templates="templates" @templates-changed="emit('templates-changed')" />
     </div>
 
-    <div v-else-if="tab === 'generate'" class="card">
+    <div v-else-if="tab === 'generate'" ref="cardEl" class="card">
       <GenerateTab v-model:partners-text="partnersText" :form="form" />
     </div>
 
     <!-- 主题不在这儿：主窗头部有个一键切换的按钮，同一个开关不该有两个入口 -->
-    <div v-else-if="tab === 'window'" class="card">
+    <div v-else-if="tab === 'window'" ref="cardEl" class="card">
       <WindowTab :form="form" />
     </div>
 
-    <div v-else class="card">
-      <AdvancedTab :form="form" :ps="ps" :diag="diag" :template-count="templateCount" />
+    <div v-else ref="cardEl" class="card">
+      <AdvancedTab :form="form" :ps="ps" :diag="diag" :template-count="templateCount" :invalid-field="invalidField" />
     </div>
 
     <!-- 保存栏：只有改过东西才出现。常驻一条 53px 的空栏等于天天提醒

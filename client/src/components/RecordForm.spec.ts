@@ -84,6 +84,47 @@ describe('RecordForm（拆分后）', () => {
     expect(btn.attributes('disabled')).toBeDefined()
   })
 
+  it('记住的模板已删除时清除失效选择，并自动选中唯一可用模板', async () => {
+    wrapper = mount(RecordForm, {
+      props: {
+        config: { last_template_id: 'deleted-template' } as never,
+        templates: [],
+        partners: [],
+        ready: true,
+        templatesLoaded: true,
+      },
+    })
+    await wrapper.setProps({ templates: [TEMPLATE] })
+    await flushPromises()
+
+    const select = wrapper.get('select[aria-label="选择模板"]').element as HTMLSelectElement
+    expect(select.value).toBe(TEMPLATE.id)
+    expect(wrapper.find('.form-hint').text()).toContain('原模板已删除')
+  })
+
+  it('模板列表已加载但当前选择失效时，禁用按钮说明需要重新选择模板', async () => {
+    wrapper = mount(RecordForm, {
+      props: {
+        config: { last_template_id: 'deleted-template' } as never,
+        templates: [TEMPLATE, { ...TEMPLATE, id: 't2', name: '第二个模板' }],
+        partners: [],
+        ready: true,
+        templatesLoaded: true,
+      },
+    })
+    await flushPromises()
+    expect(wrapper.get('button.btn').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('.form-hint').text()).toContain('请重新选择模板')
+  })
+
+  it('作者和标题为空时，禁用按钮旁说明还需要填写的内容', async () => {
+    wrapper = mount(RecordForm, {
+      props: { config: null, templates: [TEMPLATE], partners: [], ready: true, templatesLoaded: true },
+    })
+    await wrapper.get('select[aria-label="选择模板"]').setValue('t1')
+    expect(wrapper.get('.form-hint').text()).toContain('请填写作者和标题')
+  })
+
   it('状态条已独立成 RecordTaskStatus；主按钮不再挂快捷键键帽', () => {
     wrapper = mount(RecordForm, {
       props: { config: null, templates: [], partners: [], ready: true },

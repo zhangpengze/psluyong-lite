@@ -20,8 +20,9 @@ const props = defineProps<{
 const emit = defineEmits<{ retry: [] }>()
 
 const { toast } = useToast()
-// 结果条里的注意事项默认收起，点展开；换一次结果就收回
+// 结果条里的注意事项、长错误默认收起，点展开；换一次结果就收回
 const warnOpen = ref(false)
+const errorOpen = ref(false)
 // 结果条元素：成功后由 RecordForm 调 reveal() 把它滚进可视区
 const rbarEl = ref<HTMLElement | null>(null)
 function reveal() {
@@ -32,6 +33,7 @@ watch(
   () => props.result,
   () => {
     warnOpen.value = false
+    errorOpen.value = false
   },
 )
 
@@ -49,6 +51,11 @@ const syncChip = computed(() => {
 function openFolder() {
   const path = props.result?.ok ? props.result.image_path : props.config?.output_dir || ''
   if (path) api.openFolder(path)
+}
+
+async function copyError(error: string) {
+  const ok = await copyText(error)
+  toast(ok ? '错误详情已复制，可直接发给主管' : '复制失败，请手动选择错误文字', ok ? 'success' : 'error')
 }
 
 /** 复制成品路径：剪贴板不可用时由 copyText 内部退回调 + 选中 */
@@ -100,6 +107,17 @@ async function copyPath() {
     <template v-else>
       <span class="rb-ico">!</span>
       <span class="rb-msg" :title="result.error">{{ result.error }}</span>
+      <button
+        class="rb-btn rb-detail-toggle"
+        :title="errorOpen ? '收起完整错误' : '展开完整错误'"
+        :aria-label="errorOpen ? '收起完整错误' : '展开完整错误'"
+        :aria-expanded="errorOpen"
+        @click="errorOpen = !errorOpen"
+      >
+        <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <path :d="errorOpen ? 'M4 10l4-4 4 4' : 'M4 6l4 4 4-4'" />
+        </svg>
+      </button>
       <button class="rb-btn" title="重新填写" aria-label="重新填写" @click="emit('retry')">
         <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
           <path d="M2.6 8a5.4 5.4 0 019.2-3.9M13.4 8a5.4 5.4 0 01-9.2 3.9" />
@@ -107,6 +125,13 @@ async function copyPath() {
         </svg>
       </button>
     </template>
+  </div>
+
+  <!-- 失败原文可能很长（COM/PS/路径/错误码），单行省略只适合摘要；
+       展开后可选中、可复制，员工报障不必照着 title 手抄。 -->
+  <div v-if="result && !result.ok && errorOpen" class="rb-error-detail">
+    <div class="rb-error-full">{{ result.error }}</div>
+    <button class="link rb-copy-error" type="button" @click="copyError(result.error)">复制错误详情</button>
   </div>
 
   <!-- 成功但带 PS 警告：折叠成一行计数，点开才看详情。

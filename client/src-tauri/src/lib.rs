@@ -396,7 +396,7 @@ fn nearest_side(
 
 /// 主窗贴到"离得最近的那一条屏缘"。
 ///
-/// 贴哪一边不该由员工在设置里选——跟 QQ 的自动隐藏一样，窗口在哪条边就贴哪条。
+/// 贴哪一边不该由员工在设置里选——窗口在哪条边就贴哪条。
 /// 手动拖到 24px 内松手走 check_auto_dock（有阈值判断），点主窗上的贴边按钮走这里
 /// （窗口可能停在屏幕中间，没有"最近的屏缘"概念，就按窗口中心到各边的距离挑）。
 #[tauri::command]
@@ -676,11 +676,12 @@ async fn pick_folder(
 }
 
 fn open_aux_impl(app: &AppHandle, kind: &str, x: i32, y: i32) -> Result<(), String> {
-    // 尺寸按"最长的那一屏内容"定：记录窗一屏约 11 行，设置窗最高的
-    // 「高级」分组 403px + 标签 34 + 保存栏 53 ≈ 490，给到 540 就不需要滚了。
+    // 尺寸按"最长的那一屏内容"定：记录窗一屏约 11 行；设置窗「高级」分组
+    // 加上标签和未保存栏约 581px，默认给到 620，常见状态不用滚。更小尺寸下
+    // 保存栏固定，只有卡片内部滚动。
     let (label, title, w, h) = match kind {
         "history" => ("history", "录用记录", 840.0, 640.0),
-        "settings" => ("settings", "设置", 640.0, 540.0),
+        "settings" => ("settings", "设置", 640.0, 620.0),
         _ => return Err("kind 只能是 history 或 settings".into()),
     };
     if let Some(win) = app.get_webview_window(label) {

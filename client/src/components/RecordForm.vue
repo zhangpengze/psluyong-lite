@@ -42,13 +42,14 @@ function nearLimit(n: number, max: number): boolean {
 }
 
 // ---------- 草稿与上次组合：中途关掉软件也能接着填 ----------
-const { clearDraft } = useRecordDraft({
+const { clearDraft, templateMissing, onTemplateChange } = useRecordDraft({
   templateId,
   partner,
   author,
   title,
   config: () => props.config,
   templates: () => props.templates,
+  templatesLoaded: () => props.templatesLoaded,
   focusAuthor: () => authorInput.value?.focus(),
 })
 
@@ -75,11 +76,15 @@ const task = useExportTask({
 // 模板/按钮里要用的引用解构到顶层（模板只对顶层绑定做 ref 解包）
 const { busy, result, elapsed, heartbeatStale, cancelVisible, canCancel, progressPct, phaseText, cancelling } = task
 
+const selectedTemplateExists = computed(() =>
+  props.templates.some((t) => t.id === templateId.value),
+)
+
 const canSubmit = computed(
   () =>
     !busy.value &&
     props.ready &&
-    !!templateId.value &&
+    selectedTemplateExists.value &&
     author.value.trim().length > 0 &&
     title.value.trim().length > 0,
 )
@@ -120,6 +125,26 @@ const btnDisabled = computed(() =>
       ? false
       : !canSubmit.value,
 )
+
+/** 禁用原因直接显示出来，不能只靠灰色按钮和 hover title。
+ *  固定占一行（空的时候也是 nbsp），避免填字段时按钮上下跳动。 */
+const formHint = computed(() => {
+  if (busy.value) return ''
+  // 配置/模板引导按钮本身已经说明下一步，不重复显示禁用原因；
+  // 但仍保留这一行高度，保证三种主按钮切换时窗口不跳。
+  if (needSetup.value || needTemplates.value) return ' '
+  if (props.templatesLoaded === false && props.templates.length === 0) return '模板列表加载中…'
+  if (templateMissing.value) {
+    return selectedTemplateExists.value
+      ? '原模板已删除，已自动选中唯一可用模板'
+      : '原模板已删除或改名，请重新选择模板'
+  }
+  if (!selectedTemplateExists.value) return '请选择模板'
+  if (!author.value.trim() && !title.value.trim()) return '请填写作者和标题'
+  if (!author.value.trim()) return '请填写作者'
+  if (!title.value.trim()) return '请填写标题'
+  return ''
+})
 
 const btnTitle = computed(() =>
   busy.value
@@ -180,7 +205,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
     <div class="form-body">
       <!-- 模板 + 合作伙伴：选填字段同行各半宽，标签入框；占位符说明挂 tooltip -->
       <div class="row">
-        <select v-model="templateId" class="ctl" aria-label="选择模板" :title="tplHint" :disabled="busy || templates.length === 0">
+        <select v-model="templateId" class="ctl" aria-label="选择模板" :title="tplHint" :disabled="busy || templates.length === 0" @change="onTemplateChange">
           <option value="" disabled>
             {{ templates.length ? '请选择模板 *' : '暂无模板，点下方「去上传模板」' }}
           </option>
@@ -244,6 +269,11 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
           :config="config"
           @retry="task.retry"
         />
+
+        <!-- 禁用原因常驻一行：没有原因时也保留高度，避免按钮随输入上下跳 -->
+        <div class="form-hint" :class="{ warn: templateMissing && !!formHint }" role="status" aria-live="polite">
+          {{ formHint || ' ' }}
+        </div>
 
         <!-- 主按钮：进度条并入按钮底色，阶段文案 + 秒数在按钮内。
              等太久时同一个位置换成「取消生成」，不额外加一个按钮。

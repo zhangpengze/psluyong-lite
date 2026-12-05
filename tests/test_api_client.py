@@ -282,7 +282,7 @@ def test_fetch_image_full_size_drops_thumb_param(api, monkeypatch):
 
     api.fetch_image(5, thumb=False)
 
-    assert seen["params"] == {}
+    assert seen["params"] == {"preview": "1"}
 
 
 def test_fetch_image_missing_record_raises_with_status(api, monkeypatch):

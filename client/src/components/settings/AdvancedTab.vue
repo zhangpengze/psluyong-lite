@@ -17,6 +17,8 @@ const props = defineProps<{
   /** 外壳挂载时拉一次的诊断信息 */
   diag: { version: string; log_dir: string; machine: string; platform: string } | null
   templateCount: number
+  /** 保存校验失败的路径字段 */
+  invalidField?: string
 }>()
 
 const { toast } = useToast()
@@ -83,6 +85,9 @@ async function chooseDir(field: 'output_dir' | 'template_dir') {
 const outputDirOk = computed(() => isWinAbsPath(props.form.output_dir))
 const templateDirOk = computed(() => isWinAbsPath(props.form.template_dir))
 const psPathOk = computed(() => isWinAbsPath(props.form.ps_path))
+const outputInvalid = computed(() => props.invalidField === 'output_dir' && !outputDirOk.value)
+const templateDirInvalid = computed(() => props.invalidField === 'template_dir' && !templateDirOk.value)
+const psPathInvalid = computed(() => props.invalidField === 'ps_path' && !psPathOk.value)
 
 /** 员工报障用的诊断文本：一次复制，主管不用再来回问环境 */
 async function copyDiag() {
@@ -129,9 +134,9 @@ async function saveDiagBundle() {
 
 <template>
   <div class="field">
-    <label>Photoshop 路径</label>
-    <input v-model="form.ps_path" type="text" aria-label="Photoshop 路径" data-focus-field="ps_path" placeholder="留空＝自动识别（推荐）" :class="{ 'input-error': !psPathOk }" />
-    <div v-if="!psPathOk" class="hint error">不是完整路径，应以盘符（如 C:\）开头</div>
+    <label for="advanced-ps-path">Photoshop 路径</label>
+    <input id="advanced-ps-path" v-model="form.ps_path" type="text" spellcheck="false" autocomplete="off" aria-label="Photoshop 路径" data-focus-field="ps_path" placeholder="留空＝自动识别（推荐）" :class="{ 'input-error': psPathInvalid }" :aria-invalid="psPathInvalid" />
+    <div v-if="psPathInvalid" class="hint error">不是完整路径，应以盘符（如 C:\）开头</div>
     <div v-else-if="psShown" class="ps-detect" :class="{ bad: !psShown.found }">
       <div class="pd-line">
         <svg v-if="psShown.found" class="pd-ico ok" viewBox="0 0 16 16" width="12" height="12">
@@ -167,35 +172,35 @@ async function saveDiagBundle() {
     <div v-else class="hint">正在识别本机的 Photoshop…</div>
   </div>
   <div class="field">
-    <label>输出目录</label>
+    <label for="advanced-output-dir">输出目录</label>
     <div class="row center">
-      <input v-model="form.output_dir" type="text" aria-label="输出目录" data-focus-field="output_dir" placeholder="D:\期刊录用" :class="{ 'input-error': !outputDirOk }" />
+      <input id="advanced-output-dir" v-model="form.output_dir" type="text" spellcheck="false" autocomplete="off" aria-label="输出目录" data-focus-field="output_dir" placeholder="D:\期刊录用" :class="{ 'input-error': outputInvalid }" :aria-invalid="outputInvalid" />
       <button type="button" class="btn ghost sm" style="flex: 0 0 auto; white-space: nowrap" :disabled="picking === 'output_dir'" @click="chooseDir('output_dir')">
         {{ picking === 'output_dir' ? '选择中…' : '选择…' }}
       </button>
     </div>
-    <div v-if="!outputDirOk" class="hint error">不是完整路径，应以盘符（如 D:\）开头；相对路径会导致导出失败</div>
+    <div v-if="outputInvalid" class="hint error">不是完整路径，应以盘符（如 D:\）开头；相对路径会导致导出失败</div>
     <div v-else class="hint">生成的成品图片保存在这里，修改后对下次生成生效</div>
   </div>
   <div class="field">
-    <label>模板目录</label>
+    <label for="advanced-template-dir">模板目录</label>
     <div class="row center">
-      <input v-model="form.template_dir" type="text" aria-label="模板目录" data-focus-field="template_dir" placeholder="留空则用默认目录" :class="{ 'input-error': !templateDirOk }" />
+      <input id="advanced-template-dir" v-model="form.template_dir" type="text" spellcheck="false" autocomplete="off" aria-label="模板目录" data-focus-field="template_dir" placeholder="留空则用默认目录" :class="{ 'input-error': templateDirInvalid }" :aria-invalid="templateDirInvalid" />
       <button type="button" class="btn ghost sm" style="flex: 0 0 auto; white-space: nowrap" :disabled="picking === 'template_dir'" @click="chooseDir('template_dir')">
         {{ picking === 'template_dir' ? '选择中…' : '选择…' }}
       </button>
     </div>
-    <div v-if="!templateDirOk" class="hint error">不是完整路径，应以盘符（如 D:\）开头</div>
+    <div v-if="templateDirInvalid" class="hint error">不是完整路径，应以盘符（如 D:\）开头</div>
     <div v-else class="hint">一般不用改；要放共享盘统一更新时再改</div>
   </div>
   <div class="row">
     <div class="field">
-      <label>作者占位文字</label>
-      <input v-model="form.author_placeholder" type="text" aria-label="作者占位文字" :placeholder="'{{作者}}'" />
+      <label for="advanced-author-placeholder">作者占位文字</label>
+      <input id="advanced-author-placeholder" v-model="form.author_placeholder" type="text" spellcheck="false" autocomplete="off" aria-label="作者占位文字" :placeholder="'{{作者}}'" />
     </div>
     <div class="field">
-      <label>标题占位文字</label>
-      <input v-model="form.title_placeholder" type="text" aria-label="标题占位文字" :placeholder="'{{标题}}'" />
+      <label for="advanced-title-placeholder">标题占位文字</label>
+      <input id="advanced-title-placeholder" v-model="form.title_placeholder" type="text" spellcheck="false" autocomplete="off" aria-label="标题占位文字" :placeholder="'{{标题}}'" />
     </div>
   </div>
   <div class="hint">PS 模板里代表作者/标题的那两段文字，生成时会自动替换</div>

@@ -38,6 +38,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let resp: Response
   try {
     resp = await fetch(`${BASE}${path}`, {
+      // /status、/config、/history 都会随配置与补传变化；WebView2 可能对无缓存头的
+      // GET 使用启发式缓存，导致保存后主窗仍拿到旧配置。所有 JSON 请求统一绕过缓存。
+      cache: 'no-store',
       headers: { 'Content-Type': 'application/json' },
       ...init,
     })

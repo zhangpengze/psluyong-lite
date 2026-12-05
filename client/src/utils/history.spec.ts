@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { dateKey, formatTime, groupByDate, localDateKey, parseTime } from './history'
+import { dateKey, formatTime, formatTimeParts, groupByDate, localDateKey, parseTime } from './history'
 
 interface Row {
   created_at: string
@@ -48,6 +48,17 @@ describe('formatTime', () => {
 
   it('解析失败时原样返回，方便发现脏数据', () => {
     expect(formatTime('bad')).toBe('bad')
+  })
+})
+
+describe('formatTimeParts', () => {
+  it('拆成日期与时间两行，完整日期仍保留年份', () => {
+    const iso = new Date(2026, 9, 21, 9, 5).toISOString()
+    expect(formatTimeParts(iso)).toEqual({ date: '2026-10-21', time: '09:05' })
+  })
+
+  it('脏数据原样放在第一行，不制造空日期', () => {
+    expect(formatTimeParts('bad')).toEqual({ date: 'bad', time: '' })
   })
 })
 

@@ -7,7 +7,7 @@ import { formatTime } from '../utils/history'
 defineProps<{
   item: HistoryItem
 }>()
-const emit = defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; 'open-output': [] }>()
 
 const closeBtn = ref<HTMLButtonElement | null>(null)
 /** 打开灯箱前的焦点元素，关闭时还回去，避免焦点掉到 body */
@@ -69,7 +69,7 @@ onBeforeUnmount(() => {
       v-show="!failed"
       ref="imgEl"
       :src="imageUrl(item)"
-      alt=""
+      :alt="`《${item.title || '未命名记录'}》的录用图预览`"
       @load="loading = false"
       @error="onImgError"
     />
@@ -77,6 +77,7 @@ onBeforeUnmount(() => {
     <div class="lb-caption">
       {{ item.title || '(无标题)' }}
       <div class="lb-sub">{{ item.author }} · {{ item.template_name }} · {{ fmt(item.created_at) }}</div>
+      <button type="button" class="lb-open" @click="emit('open-output')">打开输出文件夹</button>
     </div>
     <button ref="closeBtn" class="lb-close" title="关闭" aria-label="关闭预览" @click="emit('close')">&times;</button>
   </div>

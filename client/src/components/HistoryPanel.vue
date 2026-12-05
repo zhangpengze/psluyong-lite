@@ -16,6 +16,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   stats: [{ total: number; today: number }]
+  'open-settings': []
 }>()
 
 // 查询状态（区间/日期/筛选/加载/分组）全在 useHistoryQuery 里
@@ -226,8 +227,10 @@ onUnmounted(() => window.removeEventListener('keydown', onLightboxKeydown))
       :empty-filtered="displayItems.length === 0"
       :custom="custom"
       :range="range"
+      :employee-name="config ? config.employee_name : null"
       @reload="reload"
       @clear-filters="clearAllFilters"
+      @need-settings="emit('open-settings')"
     />
     <HistoryTable
       v-else
@@ -266,6 +269,6 @@ onUnmounted(() => window.removeEventListener('keydown', onLightboxKeydown))
       >打开输出文件夹</a>
     </div>
 
-    <HistoryLightbox v-if="viewing" :item="viewing" @close="viewing = null" />
+    <HistoryLightbox v-if="viewing" :item="viewing" @close="viewing = null" @open-output="openOutDir" />
   </div>
 </template>

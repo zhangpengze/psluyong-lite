@@ -2,7 +2,7 @@
 feature: cleanup-qq-residue-and-polish-workflow
 status: delivered
 updated: 2026-12-05
-source: main (user chose in-place, uncommitted worktree)
+source: 7f145a6 (main)
 ---
 
 # 清理 QQ 残留并完善现有工作流程
@@ -73,10 +73,10 @@ source: main (user chose in-place, uncommitted worktree)
 - [x] T3: UI/交互细节打磨（设置滚动、底栏详情、按钮语义、微交互）— acceptance: 组件测试通过，手动核对明暗主题与空状态无明显回归（covers: S2.4）
 - [x] T4: 性能与可靠性核对（预览转换范围、状态复位、无新轮询）— acceptance: TIFF 才转换、JPEG/PNG 原字节；无异常时详情自动收起（covers: S2.5）
 - [x] T5: 全量验证与独立 review — acceptance: pytest + vitest + typecheck 全绿；reviewer 对 spec 合规与正确性给出通过结论（depends: T1, T2, T3, T4）
-- [x] T6: Finalize 文档并询问 Finish 方式 — acceptance: 本文档 status=delivered、Report 填写、任务勾选；用户确认后再决定本地合并/PR/推送/保留分支（depends: T5）— **用户裁决：先不提交，保持 main 工作区未提交状态**
+- [x] T6: Finalize 文档并询问 Finish 方式 — acceptance: 本文档 status=delivered、Report 填写、任务勾选；用户确认后再决定本地合并/PR/推送/保留分支（depends: T5）— **用户先裁决保持未提交；随后明确要求提交，已作为单个提交落到 main（7f145a6），未推送/未开 PR/未合并**
 
 ## Journey log
 - 2026-10-25：Step 0 发现 main 上有大量未提交 WIP；用户明确选择原地保留而非 worktree，并记录为 workspace override。
 - 2026-10-25：QQ 运行时代码前序已删（仅缓存与文档/文案残留），因此本次“彻底清除”以残留清理与安全卫生为主，不重写已删除链路。
 - 2026-12-05：独立 reviewer 发现首次 grep 只覆盖 `.py/.vue/.ts/.js/.json/.md`，漏掉 Rust 注释、部署步骤、docker-compose、CI 配置与 `.env.example` 五处 active 文件残留；改用「全 tracked 文件 + 显式白名单排除冻结审计文档/spec/lockfile 哈希」的 grep 口径后修复并复审通过。教训：清理类任务的验证必须按全文件类型搜索，不能按常见扩展名枚举。
-- 2026-12-05：Finish 用户裁决「先不提交，保持未提交状态」——所有改动（含原有 WIP 基线）留在 main 工作区，未执行 git commit/push/PR/merge。
+- 2026-12-05：Finish 用户裁决「先不提交，保持未提交状态」；随后又明确要求提交，已把全部改动作为单个提交落到 main（`7f145a6`），未执行 push/PR/merge。

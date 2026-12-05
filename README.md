@@ -27,7 +27,7 @@ client/              Tauri 2 + Vue 3 员工客户端
   src-tauri/         Rust 外壳
 bot/                 日报生成与告警（APScheduler）+ 可插拔出站通道
                      + 单进程检测（多副本报警，见 docs/DEPLOY.md §3.5）
-tests/               874 个用例，覆盖 API、权限、去重与失败重试回填、导出截断提示、
+tests/               887 个用例，覆盖 API、权限、去重与失败重试回填、导出截断提示、
                      搜索通配符转义、图片内容校验、生成取消、
                      离线补传、路径穿越、CSRF、回收站、分页边界、审计日志、
                      登录限流、图片命名规则、数据库备份与图片镜像、
@@ -133,7 +133,7 @@ npm run tauri:dev
 ### 3. 运行测试
 
 ```bash
-.venv/Scripts/python.exe -m pytest tests -q      # 后端 + sidecar（874 个用例）
+.venv/Scripts/python.exe -m pytest tests -q      # 后端 + sidecar（887 个用例）
 cd client && npm run typecheck && npm test      # 前端类型检查与单测
 ```
 
@@ -141,7 +141,7 @@ cd client && npm run typecheck && npm test      # 前端类型检查与单测
 
 ```bash
 cd client
-npm test            # vitest 65 个：日期分组、toast 去重、草稿存取、哪个窗口才补传、上传结局提示
+npm test            # vitest 92 个：日期分组、toast 去重、草稿存取、哪个窗口才补传、上传结局提示
 npm run typecheck   # vue-tsc 类型检查（npm run build 会先跑一遍）
 ```
 

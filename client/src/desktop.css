@@ -67,6 +67,9 @@
   position: absolute; right: 3px; width: 22px; height: 22px;
   padding: 0; border: none; background: transparent;
 }
+.ctl-wrap .field-clear::after {
+  content: ''; position: absolute; inset: -1px;
+}
 .ctl-wrap .field-clear:hover { background: var(--surface-hover); color: var(--primary) }
 .form-body .ctl-suffix { right: 28px }
 .form-body .ctl-wrap:has(.ctl-suffix) .ctl { padding-right: calc(28px + 5em) }

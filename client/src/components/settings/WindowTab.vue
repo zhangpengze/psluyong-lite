@@ -2,7 +2,7 @@
 import type { ClientConfig } from '../../api/sidecar'
 const autoFold = defineModel<boolean>()
 
-/** 设置 · 窗口分组：主题、主窗置顶 / 自动贴边 / 关闭行为 */
+/** 设置 · 窗口分组：主题、主窗口置顶 / 自动贴边 / 关闭行为 */
 defineProps<{
   form: ClientConfig
 }>()
@@ -20,14 +20,14 @@ defineProps<{
   </div>
   <div class="field">
     <div class="setting-head">
-      <span class="field-label" id="window-top-label">主窗置顶</span>
+      <span class="field-label" id="window-top-label">主窗口置顶</span>
       <label class="switch">
         <input v-model="form.always_on_top" type="checkbox" aria-labelledby="window-top-label" />
         <span class="sw" />
         <span class="switch-state">{{ form.always_on_top ? '开' : '关' }}</span>
       </label>
     </div>
-    <div class="hint">打开记录或设置时，主窗会暂时取消置顶。</div>
+    <div class="hint">打开记录或设置时，主窗口会暂时取消置顶。</div>
   </div>
   <div class="field">
     <div class="setting-head">
@@ -53,11 +53,11 @@ defineProps<{
   </div>
   <div class="field">
     <div class="setting-head">
-      <span class="field-label" id="window-close-label">关闭主窗时</span>
+      <span class="field-label" id="window-close-label">关闭主窗口时</span>
       <label class="switch">
         <input v-model="form.close_to_tray" type="checkbox" aria-labelledby="window-close-label" />
         <span class="sw" />
-        <span class="switch-state">{{ form.close_to_tray ? '隐藏到托盘' : '关闭主窗' }}</span>
+        <span class="switch-state">{{ form.close_to_tray ? '隐藏到托盘' : '关闭主窗口' }}</span>
       </label>
     </div>
     <div class="hint">{{ form.close_to_tray ? '隐藏后可从托盘菜单重新打开或退出。' : '关闭主窗口即退出程序；等待生成结束时会先确认。' }}</div>

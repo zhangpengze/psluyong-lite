@@ -161,6 +161,6 @@ function preview(e: MouseEvent, item: HistoryItem) {
   <div ref="menu" popover="auto" class="record-menu history-menu">
     <button v-if="selected" @click="showDetail">查看详情</button>
     <button v-for="(label, key) in fields" :key="key" :disabled="!selected?.[key]" @click="copyField(key)">复制{{ label }}</button>
-    <button v-if="selected" @click="menu?.hidePopover(); sendRefill(selected)">用这条记录填写主窗</button>
+    <button v-if="selected" @click="menu?.hidePopover(); sendRefill(selected)">用这条记录填写主窗口</button>
   </div>
 </template>

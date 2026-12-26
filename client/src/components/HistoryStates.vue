@@ -72,7 +72,7 @@ const isFiltered = computed(() => !props.loading && !props.error && !props.empty
 
   <!-- 离线且没有缓存、本地队列也为空：用温和的离线横幅，而非红色错误条。
        本机生成与记录保存完全不受影响，不能让员工误以为"连不上服务器就不能用"。 -->
-  <div v-else-if="hasError" class="result warn" role="status">
+  <div v-else-if="hasError" class="result warn" role="alert">
     <div class="head"><span class="ico">!</span>{{ errText.summary || '暂时连不上服务器' }}</div>
     <div>本机生成不受影响，记录会先保存在本机；网络恢复后点「重新加载」即可查看服务器上的全部历史。</div>
     <div v-if="errText.detail && errText.detail !== errText.summary" class="err-detail" :title="errText.detail">

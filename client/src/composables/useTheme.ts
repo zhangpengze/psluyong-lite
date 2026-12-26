@@ -21,14 +21,37 @@ export function useTheme() {
     return typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark'
   }
 
+  /**
+   * 切换主题时整页颜色/背景/描边/阴影几乎同时变化，若各元素的 --dur-base 过渡
+   * 一起触发，会出现"涂抹"而非干脆切换。按 better-ui 配方：临时禁用全部过渡、
+   * 强制回流让 new 主题无动画落地，再在下一帧恢复过渡。
+   */
+  function suppressThemeTransitions() {
+    const root = document.documentElement
+    const style = document.createElement('style')
+    style.textContent = '*,*::before,*::after{transition:none !important}'
+    root.appendChild(style)
+    // 读一次布局强制回流，使新主题在"无过渡"状态下先生效
+    void root.offsetHeight
+    const restore = () => style.remove()
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => requestAnimationFrame(restore))
+    } else {
+      window.setTimeout(restore, 0)
+    }
+  }
+
   function applyTheme(t: 'dark' | 'light' | 'system') {
+    const next = t === 'system' ? systemTheme() : t
+    if (document.documentElement.dataset.theme && document.documentElement.dataset.theme !== next) {
+      suppressThemeTransitions()
+    }
     preference.value = t
-    const effective = t === 'system' ? systemTheme() : t
-    theme.value = effective
-    document.documentElement.dataset.theme = effective
+    theme.value = next
+    document.documentElement.dataset.theme = next
     // 顶栏色跟随主题：深色用头部实色 #101524，浅色用白色 #ffffff，让窗口标题栏与头部无缝衔接
     const meta = document.querySelector('meta[name="theme-color"]')
-    if (meta) meta.setAttribute('content', effective === 'light' ? '#ffffff' : '#101524')
+    if (meta) meta.setAttribute('content', next === 'light' ? '#ffffff' : '#101524')
   }
 
   function applySystemTheme() {

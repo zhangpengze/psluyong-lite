@@ -261,7 +261,7 @@ function sizeText(bytes: number) {
     <span>{{ uploading ? '导入中…' : '选择或拖入 PSD 文件，导入模板目录' }}</span>
   </div>
 
-  <p class="hint mt-2">为每个 PSD 选择所属期刊。勾选“展示”后才会出现在主界面的期刊下拉菜单；PSD 名称显示为“期刊时间”。</p>
+  <p class="hint mt-2">为每个 PSD 选择所属期刊。勾选“展示”后才会出现在主窗口的期刊下拉菜单；PSD 名称显示为“期刊时间”。</p>
   <section class="journal-presets" aria-label="期刊预设">
     <div class="journal-presets-head"><b>期刊预设</b><span>这里添加的期刊会出现在下面的“所属期刊”下拉框</span></div>
     <form class="journal-preset-add" @submit.prevent="addPreset">

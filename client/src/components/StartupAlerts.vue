@@ -17,7 +17,7 @@ const bootErr = computed(() => splitErrorText(props.loadError))
 </script>
 
 <template>
-  <div v-if="loadError" class="result fail">
+  <div v-if="loadError" class="result fail" role="alert">
     <div class="head"><span class="ico">!</span>{{ bootErr.summary }}</div>
     <div>正在连接的是本机内置服务（与主管服务器无关，无需联网）。它由客户端自动重启（通常几秒），点下面按钮再试一次；多次失败请把「设置 → 高级」里的日志发给管理员。</div>
     <div

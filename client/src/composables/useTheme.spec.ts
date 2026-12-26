@@ -26,6 +26,8 @@ describe('主题切换持久化', () => {
   afterEach(() => {
     wrapper?.unmount()
     wrapper = undefined
+    // 防止上一例临时插入的抑制过渡 style 残留影响后续用例
+    document.documentElement.querySelectorAll('style').forEach((s) => s.remove())
   })
 
   function mountTheme() {
@@ -39,6 +41,21 @@ describe('主题切换持久化', () => {
     wrapper = mount(Host)
     return state
   }
+
+  it('主题切换时临时禁用过渡并在下一帧恢复，避免全屏涂抹', async () => {
+    const state = mountTheme()
+    // beforeEach 已设 data-theme=dark，切到 light 即插入抑制过渡的 style
+    state.applyTheme('light')
+    expect(document.documentElement.querySelector('style')?.textContent).toContain('transition:none !important')
+    expect(document.documentElement.dataset.theme).toBe('light')
+    // 下一帧后 style 被移除
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+    expect(document.documentElement.querySelector('style')).toBeNull()
+
+    // 同一主题重复 applyTheme 不插入抑制 style
+    state.applyTheme('light')
+    expect(document.documentElement.querySelector('style')).toBeNull()
+  })
 
   it('只有服务端确认保存后才广播新主题', async () => {
     mocks.saveConfig.mockResolvedValue({ ok: true, config: {} })

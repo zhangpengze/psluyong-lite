@@ -15,9 +15,10 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import List
+from typing import Callable, List
 
 from .export_check import ImageCheck, inspect_image, sweep_stale_temps, temp_output_path
+from .ps_preflight import psd_pixel_size
 from .ps_service import get_ps_service
 
 logger = logging.getLogger(__name__)
@@ -52,6 +53,8 @@ class ExportRequest:
     author_placeholder: str = DEFAULT_AUTHOR_PLACEHOLDER
     title_placeholder: str = DEFAULT_TITLE_PLACEHOLDER
     ps_path: str = ""
+    # 版本专属 COM ProgID（员工在设置里钉住的版本）；空 = 版本无关 ProgID
+    ps_progid: str = ""
     # 成品图命名规则：author / author_title
     filename_rule: str = DEFAULT_FILENAME_RULE
     # 两处占位符是否为必填。默认都必填；某些模板本就没有 {{标题}} 这一处时，
@@ -69,6 +72,8 @@ class ExportResult:
     message: str = ""
     warnings: List[str] = field(default_factory=list)
     duration_ms: int = 0
+    # 稳定错误码与服务端诊断一致；只由程序决定，界面不要反向解析中文文案。
+    error_code: str = ""
 
 
 def safe_filename(text: str, max_len: int = 40) -> str:
@@ -111,7 +116,7 @@ def _unique_path(base: Path, stem: str, suffix: str) -> Path:
     return base / f"{stem}_{datetime.now():%Y%m%d_%H%M%S}.{suffix}"
 
 
-def run_export(req: ExportRequest) -> ExportResult:
+def run_export(req: ExportRequest, *, on_phase: Callable[[str], None] | None = None) -> ExportResult:
     """执行一次生成。不抛异常，失败通过 ExportResult.message 返回。"""
     started = time.monotonic()
     # 关文档失败要把警告挂到**这次**的结果上。done() 一被调用就 return 了，
@@ -127,45 +132,57 @@ def run_export(req: ExportRequest) -> ExportResult:
 
     template_path = Path(req.template_path)
     if not template_path.exists():
-        return done(False, message=f"模板文件不存在: {template_path}")
+        return done(False, message=f"模板文件不存在: {template_path}", error_code="TEMPLATE.FILE_MISSING")
 
     author = (req.author or "").strip()
     title = (req.title or "").strip()
     if not author or not title:
-        return done(False, message="作者和标题都必须填写")
+        return done(False, message="作者和标题都必须填写", error_code="INPUT.REQUIRED_FIELD_MISSING")
 
     output_dir = Path(req.output_dir)
     try:
         output_dir.mkdir(parents=True, exist_ok=True)
     except OSError as e:
-        return done(False, message=f"无法创建输出目录 {output_dir}: {e}")
+        return done(False, message=f"无法创建成品保存目录 {output_dir}: {e}", error_code="ENVIRONMENT.OUTPUT_DIR_UNAVAILABLE")
 
     # 上次被取消/崩溃留下的半成品（临时名）先清掉，别越积越多
     sweep_stale_temps(output_dir)
 
+    def report(phase: str) -> None:
+        if on_phase:
+            try:
+                on_phase(phase)
+            except OSError:
+                logger.warning("生成阶段写入失败: %s", phase)
+
+    report("connect")
     service = get_ps_service()
 
     # 已连接就不重复连——PS 冷启动要十几秒，每次重连体验会很差
     if not service.is_connected():
-        ok, error = service.connect(req.ps_path)
+        ok, error = service.connect(req.ps_path, req.ps_progid)
         if not ok:
-            return done(False, message=error)
+            return done(False, message=error, error_code="PHOTOSHOP.CONNECT_FAILED")
 
     service.set_display_dialogs(3)  # 不弹任何对话框，否则批处理会卡在弹窗上
 
+    report("open")
     ok, error = service.open_document(template_path)
     if not ok:
-        return done(False, message=error)
+        return done(False, message=error, error_code="TEMPLATE.OPEN_FAILED")
 
     try:
         # 导出前体检：尺寸拿来做成品比对；CMYK/16bit 会导出偏色，先转过来
-        info = service.document_info() if hasattr(service, "document_info") else {}
-        expect_size = (info["width"], info["height"]) if info.get("width") and info.get("height") else None
+        expect_size = psd_pixel_size(template_path)
+        if expect_size is None and hasattr(service, "document_info"):
+            info = service.document_info()
+            if info.get("width") and info.get("height"):
+                expect_size = (info["width"], info["height"])
         ok, prep_warnings = service.prepare_for_export() if hasattr(service, "prepare_for_export") else (True, [])
         if not ok:
-            return done(False, message="没有打开的文档")
+            return done(False, message="没有打开的文档", error_code="TEMPLATE.NO_OPEN_DOCUMENT")
 
-        # 真实模板（录用通知 PSD）里占位符是嵌在整段文字中的，例如：
+        # 真实模板（录用图 PSD）里占位符是嵌在整段文字中的，例如：
         #   "姓名同志：您（你们）撰写的文章《草莓种植》经专家指导委员会……"
         # 必须用「包含」替换（文字替换文字）。用「精确」全等匹配永远命中不了，
         # 会直接踩零匹配治理判失败——员工侧表现是"一点生成就报错"。
@@ -188,10 +205,11 @@ def run_export(req: ExportRequest) -> ExportResult:
                 "required": bool(req.title_required),
             },
         ]
+        report("replace")
         ok, _, error = service.apply_text_replacements(replacements)
         warnings = list(getattr(service, "last_replacement_warnings", []) or [])
         if not ok:
-            return done(False, message=error, warnings=warnings)
+            return done(False, message=error, warnings=warnings, error_code="TEMPLATE.PLACEHOLDER_MISMATCH")
         warnings = list(prep_warnings) + warnings
         # 读不到模板尺寸时，"尺寸与模板不一致"这一整类校验就失效了——显式说出来，
         # 别让一次降级悄悄发生（真机上 COM 的 Width/Height 可能是 UnitValue/不可读）。
@@ -200,14 +218,16 @@ def run_export(req: ExportRequest) -> ExportResult:
 
         final_path = build_output_path(req)
         temp_path = temp_output_path(final_path)
+        report("export")
         ok, error = service.export_document(temp_path, req.output_format, req.jpg_quality)
         if not ok:
             # 导出失败时临时名也不该留着（员工看到 .psluyong-tmp 会来问）
             _discard(temp_path)
-            return done(False, message=error, warnings=warnings)
+            return done(False, message=error, warnings=warnings, error_code="PHOTOSHOP.EXPORT_FAILED")
 
         # 金标准校验：尺寸/空白/色域/半截文件。**验过了才用交付名**，
         # 所以"目录里有个名字合规但内容是半截的图"在结构上不可能发生
+        report("check")
         fmt = (req.output_format or "JPG").upper()
         if fmt in ("JPG", "JPEG", "PNG", "TIFF", "TIF"):
             check = inspect_image(temp_path, expect_size=expect_size)
@@ -230,13 +250,13 @@ def run_export(req: ExportRequest) -> ExportResult:
             if kept is not None:
                 message += f"。这张图已另存为「{kept.name}」，可打开核对"
             logger.error("成品校验未通过（%s）: %s", check.detail, message)
-            return done(False, message=message, warnings=warnings)
+            return done(False, message=message, warnings=warnings, error_code="RENDER.OUTPUT_INVALID")
 
         try:
             os.replace(temp_path, final_path)
         except OSError as e:
             _discard(temp_path)
-            return done(False, message=f"成品发布失败（{final_path}）: {e}", warnings=warnings)
+            return done(False, message=f"成品发布失败（{final_path}）: {e}", warnings=warnings, error_code="ENVIRONMENT.OUTPUT_UNAVAILABLE")
 
         logger.info("成品已发布 %s（%s）", final_path, check.detail)
         return done(True, image_path=final_path, warnings=warnings)

@@ -8,12 +8,15 @@
 
 import { onMounted, onUnmounted, ref } from 'vue'
 
-export type Route = 'main' | 'history' | 'settings'
+export type Route = 'main' | 'history' | 'settings' | 'success'
 
-const ROUTES: Route[] = ['main', 'history', 'settings']
+const ROUTES: Route[] = ['main', 'history', 'settings', 'success']
 
 function routeFromHash(): Route {
-  const raw = window.location.hash.replace(/^#\/?/, '')
+  // 成功提示窗会把数据放在 hash 查询参数里，例如
+  // #/success?name=%E6%9D%8E%E5%9B%9B&kind=synced。路由只看路径，
+  // 具体数据由 SuccessNotice 读取完整 hash。
+  const raw = window.location.hash.replace(/^#\/?/, '').split('?')[0]
   return (ROUTES as string[]).includes(raw) ? (raw as Route) : 'main'
 }
 

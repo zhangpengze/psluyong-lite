@@ -1,0 +1,18 @@
+{% macro trend(points, monthly=false, partner=none, template=none) %}
+  {% set submitted = points and points[0].success is defined %}
+  {% set metric = 'success' if submitted else 'count' %}
+  {% set unit = '个' if submitted else '条' %}
+  {% set state = 'success' if submitted else none %}
+  {% set peak = points|map(attribute=metric)|max %}
+  <div class="rp-bars {{ 'is-monthly' if monthly else 'is-daily' }}{% if not monthly and points|length <= 7 %} is-short{% endif %}" role="group" aria-label="{{ '每月' if monthly else '每日' }}{{ '投稿量' if submitted else '记录数' }}">
+    {% for p in points %}
+    <a href="{{ url_for('web.records', start=p.start, end=p.end, partner=partner, journal_name=template, status=state) if partner or template else url_for('periods.view', kind='month', start=p.date+'-01', live=1) if monthly else url_for('web.records', start=p.date, end=p.date, status=state) }}"
+       title="{{ p.date }} · {{ p[metric] }} {{ unit }}"
+       aria-label="{{ p.date }} 共 {{ p[metric] }} {{ unit }}，查看实时{{ '月报' if monthly and not partner and not template else '记录' }}">
+      <span>{{ p[metric] }}</span>
+      <i style="height:{{ (p[metric]*88/peak)|round(2) if peak else 0 }}px"></i>
+      <small>{{ p.date if monthly else p.date[5:] if points|length<=7 or points[0].date[:7]!=points[-1].date[:7] else p.date[-2:] }}</small>
+    </a>
+    {% endfor %}
+  </div>
+{% endmacro %}

@@ -1,0 +1,187 @@
+{% extends "base.html" %}
+{% set active = 'partners' %}
+{% block title %}{{ name or '合作代理' }}{% endblock %}
+{% macro period_fields() %}
+  {% for key,value in period_args.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+{% endmacro %}
+{% macro alias_fields() %}
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  {{ period_fields() }}
+  {% for key, value in filters.items() %}<input type="hidden" name="back_{{ key }}" value="{{ value }}">{% endfor %}
+  {% for n in back_compare %}<input type="hidden" name="back_compare" value="{{ n }}">{% endfor %}
+{% endmacro %}
+{% block content %}
+<div class="directory">
+  <header class="page-head">
+    <div>
+      <h1>{{ name or '合作代理' }}</h1>
+      <div class="sub">{{ start }} 至 {{ end }} · {{ '今日进行中' if end == today else '历史区间' }}</div>
+      <div class="sub">仅统计成功投稿 · {% if comparing %}对照期 {{ prev_start }} 至 {{ prev_end }}{% else %}不对比{% endif %}</div>
+    </div>
+    <div class="actions">
+      {% if name %}
+      {% if back_compare %}<a class="btn ghost" href="{{ url_for('partners.index', compare=back_compare, **directory_args) }}">返回代理对比</a>{% endif %}
+      <a class="btn ghost" href="{{ url_for('partners.index', **directory_args) }}">{{ '返回筛选结果' if filters else '全部代理' }}</a>
+      {% if fixed %}<a class="btn ghost" href="{{ url_for('web.dashboard', range='custom', start=start, end=end) }}">查看数据总览</a>{% endif %}
+      <a class="btn" href="{{ url_for('records.export_records', partner=name, start=start, end=end) }}">导出该代理本期明细 CSV</a>
+      {% if p.calls > export_limit %}<span class="sub">共 {{ p.calls }} 条，仅导出最近 {{ "{:,}".format(export_limit) }} 条。请缩小日期范围分批导出。</span>{% endif %}
+      {% else %}
+      {% if fixed %}<a class="btn ghost" href="{{ url_for('web.dashboard', range='custom', start=start, end=end) }}">查看数据总览</a>{% endif %}
+      <a class="btn ghost" href="{{ url_for('web.records', unassigned=1, start=start, end=end) }}">未填合作代理的记录</a>
+      {% endif %}
+    </div>
+  </header>
+  <nav class="quick-ranges" aria-label="统计区间">
+    {% if fixed %}<span class="chip active" aria-current="page">指定区间</span>{% endif %}
+    {% for n in periods %}
+    <a class="chip {{ 'active' if not fixed and n == days }}" {% if not fixed and n == days %}aria-current="page"{% endif %}
+       href="{{ url_for('partners.index', days=n, name=name or none, compare=back_compare or none, **filters) }}">近 {{ n }} 天</a>
+    {% endfor %}
+  </nav>
+  {% if name %}
+  {% if end == today and (p.reason or p.disposition) %}
+  <div class="flash info">
+    {{ p.tier }}代理 · {{ p.reason }} {{ p.disposition }}
+    {% if me.is_admin %}
+    <form method="post" action="{{ url_for('partners.follow') }}">
+      {{ alias_fields() }}
+      <input type="hidden" name="name" value="{{ name }}">
+      <input type="hidden" name="event" value="{{ p.event }}">
+      {% if p.disposition %}<button class="btn ghost sm" name="action" value="resume">恢复提醒</button>
+      {% else %}<button class="btn sm" name="action" value="done">标记已处理</button>
+      <button class="btn ghost sm" name="action" value="snooze">暂停 7 天</button>{% endif %}
+    </form>
+    {% endif %}
+  </div>
+  {% endif %}
+  <div class="kpi-row">
+    {% for label, value, hint in [
+      ('投稿总量', p.calls, '上期 %d 个 · 增减 %+d'|format(p.prev, p.delta) if comparing else '本期成功投稿'),
+      ('期刊数量', p.templates, '按本期所属期刊去重'),
+      ('投稿占比', ('%.1f%%'|format(100*p.calls/total) if total else '暂无'), '本期全部投稿 %d 个'|format(total)),
+      ('累计记录数', p.total, '首次记录日期 ' ~ p.first)] %}
+      <div class="kpi"><div class="label">{{ label }}</div><div class="value">{{ value }}</div><div class="hint">{{ hint }}</div></div>
+    {% endfor %}
+  </div>
+  <div class="profile-grid">
+    <section class="card">{{ trend|safe }}</section>
+    <section class="card">
+      <h2>合作概况</h2>
+      <dl>
+        <dt>最近记录日期</dt><dd>{{ p.last }}</dd>
+        <dt>{{ '距今' if end == today else '距区间末日' }}</dt><dd>{{ p.gap }} 天</dd>
+        <dt>有记录天数</dt><dd>{{ p.active }} 天</dd>
+        {% if comparing %}<dt>较上期变化率</dt><dd>{{ '%+.1f%%'|format(100*p.delta/p.prev) if p.prev else '上期无记录' }}</dd>{% endif %}
+        {% if end == today %}<dt>连续无记录提醒天数</dt><dd>{{ p.limit }} 天</dd>{% endif %}
+        <dt>近半年典型间隔</dt><dd>{{ (p.interval|string ~ ' 天') if p.interval is not none else '不足 4 个活跃日' }}</dd>
+        <dt>统计别名</dt><dd>{{ aliases|join('、') or '无' }}</dd>
+      </dl>
+      <div class="links">
+        <a href="{{ url_for('web.records', partner=name, start=start, end=end, status='success') }}">本期记录</a>
+        {% if comparing %}<a href="{{ url_for('web.records', partner=name, start=prev_start, end=prev_end, status='success') }}">上期记录</a>{% endif %}
+      </div>
+    </section>
+  </div>
+  <details class="card partner-analysis"><summary>近 12 个月投稿趋势与本期期刊明细</summary>
+    {% include "partner_analysis.html" %}
+  </details>
+  <section class="card">
+    <h2>代理档案 <span class="card-meta">{{ p.tier }}</span></h2>
+    {% if me.is_admin %}
+    <form class="profile-editor" method="post" action="{{ url_for('partners.save_profile') }}">
+      {{ alias_fields() }}
+      <input type="hidden" name="name" value="{{ name }}">
+      <label>等级<select name="tier">{% for t in tiers %}<option {{ 'selected' if t == p.tier }}>{{ t }}</option>{% endfor %}</select></label>
+      <label>标签<input name="tags" value="{{ p.tags }}" placeholder="出版社、期刊、机构" maxlength="200"></label>
+      <label>备注<textarea name="note" maxlength="1000" rows="3">{{ profile.note if profile else '' }}</textarea></label>
+      <button class="btn">保存档案</button>
+    </form>
+    {% else %}
+    <p>{{ p.tags or '暂无标签' }}</p><p class="profile-note">{{ profile.note if profile and profile.note else '暂无备注' }}</p>
+    {% endif %}
+  </section>
+  {% else %}
+  {% if me.is_admin %}
+  <details class="alias-panel" {% if request.args.get('manage') %}open{% endif %}>
+    <summary>合并同一代理的统计 · {{ aliases|length }} 条规则</summary>
+    {% if names|length > 1 and sources %}
+    <form method="post" action="{{ url_for('partners.aliases') }}">
+      {{ alias_fields() }}
+      <label>原名<select name="alias" required><option value="">选择原名</option>
+        {% for n in sources %}<option>{{ n }}</option>{% endfor %}</select></label>
+      <label>统一统计为<select name="canonical" required><option value="">选择统计名称</option>
+        {% for n in names %}<option>{{ n }}</option>{% endfor %}</select></label>
+      <button class="btn sm">确认合并统计</button>
+    </form>
+    {% elif not aliases %}<p>至少需要两家有记录的代理。</p>{% endif %}
+    {% for a in aliases %}
+    <form method="post" action="{{ url_for('partners.aliases') }}">
+      {{ alias_fields() }}
+      <input type="hidden" name="alias" value="{{ a.alias }}">
+      <input type="hidden" name="canonical" value="{{ a.canonical }}">
+      <input type="hidden" name="action" value="remove">
+      <span>{{ a.alias }} → {{ a.canonical }}</span><button class="btn ghost sm">解除合并统计</button>
+    </form>
+    {% endfor %}
+  </details>
+  {% endif %}
+  <section class="card">
+    <div class="directory-tools">
+      <h2>代理目录 <span class="card-meta">{{ rows|length }} / {{ names|length }} 家</span></h2>
+      {% set fields = (['上期投稿','增减条数'] if comparing else []) + ['趋势','占比','期刊数量','有记录天数','累计记录','最近记录日期'] %}
+      {% if rows %}<button type="button" class="btn ghost sm" id="directory-mode" aria-pressed="false">完整表格</button>{% endif %}
+      <details class="column-menu">
+        <summary class="btn ghost sm" title="显示列" aria-label="显示列">{{ icon('Columns3') }}</summary>
+        <div>{% for label in fields %}<label><input type="checkbox" checked data-col="{{ loop.index + 2 }}"> {{ label }}</label>{% endfor %}</div>
+      </details>
+      <button type="submit" form="compare-form" class="btn ghost sm" id="compare-btn">对比代理</button>
+      <form method="get">
+        {{ period_fields() }}
+        <input type="search" name="q" aria-label="名称、别名或标签" placeholder="名称、别名或标签" value="{{ q }}">
+        <select name="segment" aria-label="业务变化"><option value="">全部变化</option>{% for k,v in movements.items() %}<option value="{{ k }}" {{ 'selected' if k == segment }}>{{ v }}</option>{% endfor %}</select>
+        <select name="tier" aria-label="代理等级"><option value="">全部等级</option>{% for t in tiers %}<option {{ 'selected' if t == tier }}>{{ t }}</option>{% endfor %}</select>
+        {% if end == today %}<label><input type="checkbox" name="watch" value="1" {{ 'checked' if watch }}> 需跟进 {{ warning_count }}</label>{% endif %}
+        <select name="sort" aria-label="排序">{% for key,label in keys.items() %}<option value="{{ key }}" {{ 'selected' if key == sort }}>{{ label }}</option>{% endfor %}</select>
+        <button class="btn sm">查询</button>
+        {% if filters %}<a href="{{ url_for('partners.index', **period_args) }}">重置</a>{% endif %}
+      </form>
+    </div>
+    {% if watch %}<p class="watch-rule">连续无记录提醒按历史合作间隔调整，核心至少 7 天，其他至少 15 天。核心代理另核对完整周降幅与连续下降，基期至少 10 条，累计减少至少 3 条且降幅达 30%。</p>{% endif %}
+    <form id="compare-form" method="get">{{ period_fields() }}
+      {% for key, value in filters.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+    </form>
+    {% if rows %}
+    <div class="scroll-hint" aria-hidden="true">
+      <span class="hint-touch">← 左右滑动查看全部列</span>
+      <span class="hint-desktop">← 表格未显示全，按住 Shift 滚轮或拖动底部滑块可查看右侧列</span>
+    </div>
+    <div class="table-wrap directory-list">
+      <table>
+        <thead><tr><th>合作代理</th><th>投稿总量</th>{% for label in fields %}<th>{{ label }}</th>{% endfor %}</tr></thead>
+        <tbody>{% for row in rows %}
+          <tr data-name="{{ row.name }}" data-calls="{{ row.calls }}" data-prev="{{ row.prev }}" data-delta="{{ row.delta }}"
+              data-templates="{{ row.templates }}" data-active="{{ row.active }}" data-total="{{ row.total }}" data-last="{{ row.last }}">
+            <td><label class="compare-check"><input form="compare-form" name="compare" type="checkbox" value="{{ row.name }}" aria-label="对比 {{ row.name }}"></label>
+              <span class="monogram" aria-hidden="true">{{ row.name[:1] }}</span>
+              <a href="{{ url_for('partners.index', name=row.name, **directory_args) }}">{{ row.name }}</a>
+              <span class="tag {{ 'warn' if row.tier == '核心' else 'ok' if row.tier == '重点' else 'mute' }}">{{ row.tier }}</span>
+              {% if row.tags %}<small class="partner-tags">{{ row.tags }}</small>{% endif %}
+              {% if end == today and row.warning %}<small class="negative partner-tags">{{ row.warning }}</small>{% endif %}
+              {% if end == today and row.disposition %}<small class="partner-tags">{{ row.disposition }}</small>{% endif %}
+            </td>
+            <td>{% if row.calls %}<a href="{{ url_for('web.records', start=start, end=end, partner=row.name, status='success') }}"><b>{{ row.calls }}</b></a>{% else %}0{% endif %}</td>{% if comparing %}<td>{{ row.prev }}</td>
+            <td class="{{ 'positive' if row.delta > 0 else 'negative' if row.delta < 0 }}">{% if row.calls and not row.prev %}<small>{{ '新增' if row.first >= start else '回流' if row.first < prev_start else '上期无记录' }}</small> {% endif %}{{ '%+d'|format(row.delta) if row.delta else '持平' }}</td>{% endif %}
+            <td title="{{ start }} 至 {{ end }} · 日记录数">{{ row.spark|safe }}</td>
+            <td>{{ '%.1f%%'|format(row.calls*100/total) if total else '—' }}</td><td>{{ row.templates }}</td><td>{{ row.active }}</td><td>{{ row.total }}</td><td>{{ row.last }}</td>
+          </tr>
+        {% endfor %}</tbody>
+      </table>
+    </div>
+    {% else %}<div class="empty">{% if filters %}暂无匹配的合作代理{% else %}暂无合作代理。在员工端填写合作代理并同步录用记录后，将在这里显示。{% endif %}</div>{% endif %}
+  </section>
+  {% endif %}
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='partners.js', v=asset_version()) }}"></script>
+{% endblock %}

@@ -75,7 +75,7 @@ def probe(server_url: str, api_key: str, timeout: float = TEST_TIMEOUT_S) -> dic
 
     code = auth.status_code
     if code in (401, 403):
-        return _result("key_bad", "地址对了，但 API Key 无效——请向主管重新索取", status=code)
+        return _result("key_bad", "服务器地址正确，连接密钥（API Key）无效，请向主管重新索取", status=code)
     if code == 404:
         return _result(
             "key_bad",

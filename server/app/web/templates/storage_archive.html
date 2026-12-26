@@ -1,0 +1,116 @@
+{% extends "base.html" %}
+{% set active = "storage" %}
+{% block title %}存储与归档{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>存储与归档</h1>
+    <div class="sub">年度成果长期保留；这里的物理路径只读，修改请走部署配置。</div>
+  </div>
+</div>
+
+<div class="flash warn"><strong>单存储风险：</strong>当前归档目录与运行图片位于同一存储时，只能防逻辑误删，不能防整盘损坏。接入第二块盘后请通过部署挂载和 <code>ARCHIVE_DIR</code> 切换。</div>
+{% if archive_task_state and archive_task_state.status == 'failed' %}
+<div class="flash danger"><strong>最近归档任务失败：</strong>{{ archive_task_state.detail }}（{{ archive_task_state.last_failure_at|localtime('%Y-%m-%d %H:%M') }}）</div>
+{% endif %}
+
+<div class="kpi-row period-kpis mb-14">
+  <div class="kpi"><div class="label">运行图片文件</div><div class="value">{{ storage.image_count }}</div><div class="hint">{{ storage.image_size }}（含原图与缩略图）</div></div>
+  <div class="kpi"><div class="label">年度归档文件</div><div class="value">{{ storage.archive_count }}</div><div class="hint">{{ storage.archive_size }}</div></div>
+  <div class="kpi"><div class="label">数据库</div><div class="value">{{ storage.database_size }}</div><div class="hint">最近备份 {{ storage.backup_count }} 份</div></div>
+  <div class="kpi"><div class="label">归档卷可用</div><div class="value">{{ storage.free_space }}</div><div class="hint">总容量 {{ storage.total_space }}</div></div>
+</div>
+
+<section class="card mb-14">
+  <h2>部署路径</h2>
+  <div class="health-line">运行图片 <code>{{ storage.image_dir }}</code></div>
+  <div class="health-line">年度归档 <code>{{ storage.archive_dir }}</code></div>
+  <div class="health-line">每日备份 <code>{{ storage.backup_dir }}</code></div>
+  <div class="health-line">最后备份 <span>{{ storage.last_backup_at|localtime('%Y-%m-%d %H:%M') if storage.last_backup_at else '尚无备份' }}</span></div>
+  <div class="health-line">图片镜像 <span class="tag {{ 'ok' if storage.mirror_configured else 'warn' }}">{{ '已配置' if storage.mirror_configured else '未配置第二份副本' }}</span></div>
+</section>
+
+<section class="card mb-14">
+  <h2>年度归档操作</h2>
+  {% if years %}
+  {# 归档会写年度快照并复制整年图片，耗时且占盘；执行前确认一次。
+     校验是只读操作，刻意不挂确认，避免把常用动作也变啰嗦。 #}
+  <form method="post" class="storage-actions" id="archive-actions">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <label for="archive-year">已结束年度</label>
+    <select id="archive-year" name="year">
+      {% for year in years %}<option value="{{ year }}">{{ year }}</option>{% endfor %}
+    </select>
+    <button class="btn" name="action" value="run" formaction="{{ url_for('web.storage_archive_run') }}"
+            data-archive-confirm>执行或续跑归档</button>
+    <button class="btn ghost" name="action" value="verify" formaction="{{ url_for('web.storage_archive_verify') }}">校验归档</button>
+  </form>
+  <p class="health-note">归档不会删除运行图片或正常录用记录。缺图批次修复后可再次执行，只补未完成的文件。</p>
+  {% else %}
+  <p class="health-note">还没有已结束年度的投稿数据。</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>归档批次</h2>
+  {% if runs %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>年度</th><th>状态</th><th>已归档 / 应归档</th><th>缺失</th><th>占用</th><th>完成时间</th><th>文件</th></tr></thead>
+    <tbody>
+    {% for run in runs %}
+    <tr>
+      <td>{{ run.year }}</td>
+      <td><span class="tag {{ 'ok' if run.status == 'verified' else 'bad' if run.status in ('failed','needs_review') else 'warn' }}">{{ run.status }}</span></td>
+      <td class="num">{{ run.archived_records }} / {{ run.expected_records }}</td>
+      <td class="num">{{ run.missing_records }}</td>
+      <td class="num">{{ run.total_bytes|filesize }}</td>
+      <td>{{ run.completed_at|localtime('%Y-%m-%d %H:%M') }}</td>
+      <td>
+        {% for file in archive_files if file.year == run.year %}
+          <a href="{{ url_for('web.storage_archive_file', year=run.year, kind=file.kind) }}">{{ file.label }}</a>{% if not loop.last %} · {% endif %}
+        {% endfor %}
+      </td>
+    </tr>
+    {% if run.error_message %}<tr class="storage-error"><td colspan="7">{{ run.error_message }}</td></tr>{% endif %}
+    {% if missing.get(run.year) %}
+    <tr><td colspan="7">
+      <details class="storage-missing">
+        <summary>查看缺失图片清单 · {{ missing[run.year]|length }} 条</summary>
+        <ul>
+        {% for item in missing[run.year] %}
+          <li>#{{ item.record_id }} · {{ item.work_date }} · {{ item.employee_name }} / {{ item.partner_name }} / {{ item.template_name }} · {{ item.source_image_path or '无图片路径' }}</li>
+        {% endfor %}
+        </ul>
+      </details>
+    </td></tr>
+    {% endif %}
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}
+  <div class="empty"><div class="empty-title">还没有年度归档</div><div>年度结束后的首次归档会显示在这里。</div></div>
+  {% endif %}
+</section>
+
+<section class="card storage-recent">
+  <h2>最近归档图片</h2>
+  {% if recent_items %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>记录</th><th>作品</th><th>归档路径</th><th>预览</th></tr></thead>
+    <tbody>
+    {% for item in recent_items %}
+    <tr>
+      <td>#{{ item.record_id }}</td>
+      <td>{{ item.partner_name }} / {{ item.template_name }} · {{ item.author }} / {{ item.title }}</td>
+      <td><code>{{ item.archive_image_path }}</code></td>
+      <td><a href="{{ url_for('web.storage_archive_item', item_id=item.id) }}" target="_blank" rel="noopener">打开归档图片</a></td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}<p class="health-note">还没有可预览的归档图片。</p>{% endif %}
+</section>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='storage-archive.js', v=asset_version()) }}"></script>
+{% endblock %}

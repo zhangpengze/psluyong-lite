@@ -5,9 +5,14 @@
 判断的那几条（灰度体验、员工培训、备份演练）。
 
 三种结果，含义写清楚，别让人猜：
-    PASS  机器验过，通过
-    FAIL  机器验过，不通过 —— 退出码 1，可直接进 CI / 上线前置闸门
-    TODO  机器判不了（要么服务没起，要么本来就靠人看）—— 需要人勾
+    PASS     机器验过，通过
+    FAIL     机器验过，不通过 —— 退出码 1，可直接进 CI / 上线前置闸门
+    TODO     机器判不了（要么服务没起，要么本来就靠人看）—— 需要人勾
+    UNKNOWN  机器**验不了这一项**（例如路径不存在、拿不到设备号）。绝不冒充 PASS：
+             闸门上说"已确认异盘"而实际没确认，比不说更危险。
+
+先用 PASS/FAIL/TODO 三态读；UNKNOWN 是 2026-12 新加的第四种，专用于"同盘判断
+无法完成"——POSIX 下没有盘符，只能靠 st_dev，而数据目录不存在时 stat 就失败。
 
 用法：
     python scripts/preflight_check.py              # 人类可读表格
@@ -19,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -26,7 +32,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-PASS, FAIL, TODO = "PASS", "FAIL", "TODO"
+PASS, FAIL, TODO, UNKNOWN = "PASS", "FAIL", "TODO", "UNKNOWN"
 
 # 示例值：.env.example 里的占位符照抄进生产环境是最常见的"配了但没配"
 _PLACEHOLDER_EXACT = {
@@ -67,9 +73,23 @@ def _looks_like_placeholder(value: str) -> bool:
 
 
 def _env_value(key: str) -> str:
-    import os
-
     return (os.getenv(key) or "").strip()
+
+
+def same_filesystem(a: Path, b: Path) -> bool | None:
+    """两个路径是否在同一文件系统：True / False / None（无法判定）。
+
+    为什么不能用 `path.drive`：POSIX 上 `Path('/app/data').drive` 恒为 `''`，
+    拿两个空串比相等就会永远"同盘"→ 永远 PASS 或永远 TODO，两种都是假结论。
+    设备号（`st_dev`）才是跨平台可靠的口径：同一文件系统上的两个路径 st_dev 相同，
+    不同盘/不同挂载点是不同的设备号。
+
+    路径不存在（首次部署、镜像目录还没建）时返回 None——**不猜 PASS**。
+    """
+    try:
+        return os.stat(a).st_dev == os.stat(b).st_dev
+    except OSError:
+        return None
 
 
 # ---------- 各项检查 ----------
@@ -152,6 +172,9 @@ def check_mirror_dir() -> tuple[str, str, str]:
     if not target:
         return FAIL, "未配置 IMAGES_MIRROR_DIR（成品图只有一份）", "指向另一块盘或另一台 NAS"
     path = Path(target)
+    source, resolved = IMAGES_DIR.resolve(), path.resolve()
+    if resolved.is_relative_to(source) or source.is_relative_to(resolved):
+        return FAIL, "图片目录和镜像目录重叠", "选择独立存储卷，不能设为图片目录的父目录或子目录"
     if not path.exists():
         return FAIL, f"镜像目录不存在：{path}", "先建好目录并确认可写"
     try:
@@ -160,10 +183,29 @@ def check_mirror_dir() -> tuple[str, str, str]:
         probe.unlink()
     except OSError as e:
         return FAIL, f"镜像目录不可写：{e}", "检查共享盘权限/凭据"
-    same_disk = bool(path.drive) and path.drive.lower() == IMAGES_DIR.drive.lower()
-    if same_disk:
-        return TODO, f"镜像目录与图片目录在同一分区（{path.drive}）", "同一块盘坏了两份一起没，建议换盘"
-    return PASS, f"镜像目录可写：{path}", ""
+
+    # Windows：盘符本身就是权威依据，且不依赖数据目录已存在（首次部署时它还没建）
+    mirror_drive = path.drive
+    images_drive = IMAGES_DIR.drive
+    if mirror_drive and images_drive:
+        if mirror_drive.lower() == images_drive.lower():
+            return TODO, f"镜像目录与图片目录在同一分区（{mirror_drive}）", (
+                "同一块盘坏了两份一起没，建议换盘"
+            )
+        return PASS, f"镜像目录可写：{path}（{mirror_drive} 与图片目录 {images_drive} 不同盘）", ""
+
+    # POSIX（NAS 容器内）：没有盘符，只能看设备号
+    same = same_filesystem(path, IMAGES_DIR)
+    if same is None:
+        return UNKNOWN, (
+            f"镜像目录可写：{path}；但无法确认是否与图片目录（{IMAGES_DIR}）同盘——"
+            "后者不存在或不可 stat，拿不到设备号"
+        ), "出过第一张图（图片目录被创建）后再验一次"
+    if same:
+        return TODO, f"镜像目录与图片目录在同一文件系统（st_dev={os.stat(path).st_dev}）", (
+            "同一块盘坏了两份一起没，建议把镜像指到另一块盘/另一个存储池"
+        )
+    return PASS, f"镜像目录可写：{path}（与图片目录不同文件系统）", ""
 
 
 def check_scheduler() -> tuple[str, str, str]:
@@ -206,7 +248,7 @@ def check_git_env_hygiene() -> tuple[str, str, str]:
 
     try:
         out = subprocess.run(
-            ["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, timeout=20
+            ["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, timeout=20, check=True
         ).stdout.splitlines()
     except (OSError, subprocess.SubprocessError):
         return TODO, "读不到 git 文件列表（可能不是 git 仓库）", ""
@@ -235,8 +277,8 @@ MANUAL = [
     "已上传至少 1 个模板，并在客户端成功出过 1 张图（输出目录里只有「作者_标题.jpg」）",
     "生成完立刻关掉客户端再重开，后台仍能查到那条记录",
     "容器日志已限流（compose 的 logging 段），docker logs 不会无限长",
-    "server/data 已纳入 NAS 定时备份（已演练过一次恢复）",
-    "运维告警能收到：删掉一个备份文件后跑 python -m server.backup 验证",
+    "数据卷（NAS 包 data/，仓库部署 server/data/）已纳入定时备份，已在隔离目录演练恢复",
+    "已在隔离环境模拟备份失败并收到运维告警，勿删除正式备份",
     "后台「操作日志」页能看到本次登录记录",
 ]
 
@@ -271,19 +313,41 @@ def run(base_url: str = "") -> dict:
     status, detail, hint = check_readiness(base_url)
     rows.append(_row("就绪探针", status, detail, hint))
 
+    unknown_rows = [r for r in rows if r["status"] == UNKNOWN]
     return {
         "rows": rows,
         "manual": MANUAL,
         "failed": sum(1 for r in rows if r["status"] == FAIL),
         "passed": sum(1 for r in rows if r["status"] == PASS),
         "todo": sum(1 for r in rows if r["status"] == TODO),
+        # UNKNOWN 单独计数：既不进 failed（默认不拦截上线），也不能混进 passed
+        # （那就成了假证据）。仪表盘/CI 能直接看到"有几项根本验不了"。
+        "unknown": len(unknown_rows),
+        # 名称也给出：只报数字的话，CI 日志里看不出到底是哪一项没验——
+        # 恰好最可能是"图片第二份"这种真正要紧的项。
+        "unknown_items": [r["item"] for r in unknown_rows],
     }
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="上线前自检（DEPLOY 第四节的可执行版）")
+    parser = argparse.ArgumentParser(
+        description="上线前自检（DEPLOY 第四节的可执行版）",
+        epilog=(
+            "退出码：0 无 FAIL（默认语义）；1 有 FAIL，或加了 --strict 且有 UNKNOWN；"
+            "2 环境初始化失败。UNKNOWN（无法确认）默认不拦，但会醒目列出——"
+            "CI 只看 $? 会漏掉它，请解析 --json 的 unknown / unknown_items，或加 --strict。"
+        ),
+    )
     parser.add_argument("--base-url", default="", help="服务地址，给了就顺带探 /health/ready")
     parser.add_argument("--json", action="store_true", help="输出 JSON（给 CI）")
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help=(
+            "把 UNKNOWN（无法确认）也当作失败：有任一项验不了就退出码 1。"
+            "不做上线前置闸门时别加——POSIX 首次部署图片目录还没建，会给 UNKNOWN"
+        ),
+    )
     args = parser.parse_args(argv)
 
     app_ctx = None
@@ -307,21 +371,40 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
-        label_w = _display_width("[不通过]")  # 最长的那种标记，三种状态都按它对齐
+        label_w = _display_width("[不通过]")  # 最长的那种标记，四种状态都按它对齐
         width = max(_display_width(r["item"]) for r in report["rows"])
         detail_col = label_w + 2 + width + 2
+        marks = {PASS: "通过", FAIL: "不通过", TODO: "需人工", UNKNOWN: "无法确认"}
         for r in report["rows"]:
-            mark = {PASS: "通过", FAIL: "不通过", TODO: "需人工"}[r["status"]]
+            mark = marks.get(r["status"], r["status"])
             print(f"{_pad(f'[{mark}]', label_w)}  {_pad(r['item'], width)}  {r['detail']}")
-            if r["status"] == FAIL and r["hint"]:
+            if r["status"] in (FAIL, UNKNOWN) and r["hint"]:
                 print(f"{' ' * detail_col}→ {r['hint']}")
         print()
-        print(f"通过 {report['passed']} 项，不通过 {report['failed']} 项，需人工 {report['todo']} 项")
+        print(
+            f"通过 {report['passed']} 项，不通过 {report['failed']} 项，"
+            f"需人工 {report['todo']} 项，无法确认 {report.get('unknown', 0)} 项"
+        )
+        # UNKNOWN 默认不进退出码，所以必须在人眼前把话说满：只报一个数字，
+        # 谁都会当它不存在。
+        unknown_items = report.get("unknown_items") or []
+        if unknown_items:
+            print()
+            print(f"[!] 有 {len(unknown_items)} 项【无法确认】——既不算通过，也不算不通过：")
+            for item in unknown_items:
+                print(f"      - {item}")
+            print("    这些项可能恰恰是最要紧的（例如「图片第二份」）。补齐条件后重跑一次；")
+            print("    要让它们也拦住上线，加 --strict（退出码变 1）。")
+        print()
         print("机器判不了、必须人看的：")
         for item in report["manual"]:
             print(f"  [ ] {item}")
 
-    return 1 if report["failed"] else 0
+    if report["failed"]:
+        return 1
+    if args.strict and report.get("unknown"):
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

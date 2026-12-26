@@ -1,22 +1,34 @@
 name: tests
 
+# 双重身份：
+#   1) push / PR 时独立跑（分支保护与日常反馈都靠它）
+#   2) 被 release.yml 以 `uses: ./.github/workflows/tests.yml` 调用，作为发布门禁
+#      （workflow_call 与 push/pull_request 可以同时声明，不必二选一）
+#
+# 为什么让 release 复用这份而不是在 release.yml 里再抄一套：pytest 是双平台矩阵
+# （ubuntu 覆盖 NAS 的 POSIX 文件锁、windows 覆盖员工机），抄一份出来必然漂移——
+# 改了一边忘了另一边，门禁就会比日常 CI 宽松或更严，两头都不可信。
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
 
 jobs:
   lint:
     # 只跑"一定是 bug"的规则（F：未定义名/未使用 import/重复定义）。
     # 不接格式检查：项目有自己的排版风格，不想为了 linter 全文件重排。
+    # 不用 matrix：跨平台 ruff 规则集一致，跑两遍只是浪费配额。
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v4.4.0
+      - uses: actions/setup-python@v5.6.0
         with:
-          python-version: "3.11"
-      - name: Install ruff
-        run: pip install ruff
+          python-version: "3.11.9"
+      - name: Install build tools
+        run: pip install -r requirements-build.txt
+      - name: Check version consistency
+        run: python scripts/check_versions.py
       - name: Ruff
         run: ruff check .
 
@@ -29,7 +41,7 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4.4.0
       # 密钥文件门禁：.env 及其任何变体（.env.local/.env.bak.ci/.env.prod）一律
       # 不得入库，只放行模板。真实事故：为复现「CI 没有 .env」执行
       # cp .env .env.bak.ci，该文件被 git add -A 带进提交并推到公开仓库，
@@ -59,9 +71,9 @@ jobs:
             exit 1
           fi
           echo "行数门禁通过：无超过 300 行的源文件"
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5.6.0
         with:
-          python-version: "3.11"
+          python-version: "3.11.9"
           cache: pip
       - name: Install dependencies
         run: pip install -r requirements.txt
@@ -97,10 +109,10 @@ jobs:
       run:
         working-directory: client
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v4.4.0
+      - uses: actions/setup-node@v4.4.0
         with:
-          node-version: "20"
+          node-version: "24"
           cache: npm
           cache-dependency-path: client/package-lock.json
       - name: Install dependencies
@@ -111,3 +123,116 @@ jobs:
         run: npm test
       - name: Build frontend
         run: npm run build
+
+  rust:
+    # 编译 Windows 原生外壳并运行 corners / instance / win_job 与源码守卫。
+    # 以前这些只在本地手工跑，问题往往到真正打包安装包时才暴露。
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: client/src-tauri
+    steps:
+      - uses: actions/checkout@v4.4.0
+      - uses: actions-rust-lang/setup-rust-toolchain@v1.17.0
+        with:
+          toolchain: "1.98.0"
+          cache: true
+          cache-workspaces: client/src-tauri
+      - name: Rust unit tests
+        run: cargo test --lib --locked
+
+  # 打包链路预检（只在 Windows 跑）：release.yml 的 client job 跑 windows-latest，
+  # 并且 `npm run tauri:build` 前面串了 `check:sidecar`。这类失败只在打 tag 时才
+  # 暴露，代价是整个 release 白跑一趟。这里跳过真实构建，只验两件事：
+  #   1) PowerShell 脚本能过 PS 5.1 语法解析（不实际执行构建）
+  #   2) verify_sidecar.py 的「缺件 / 过小 / 正常」三条分支判定正确
+  windows-packaging:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4.4.0
+
+      - uses: actions/setup-python@v5.6.0
+        with:
+          python-version: "3.11.9"
+
+      # PS 5.1 按 ANSI(GBK) 解码无 BOM 的 UTF-8 脚本，中文字节会吞掉引号——
+      # 手工看是正常的，PowerShell 一解析就报“字符串缺少终止符”。这个坑在
+      # 本地只会在真正执行时才炸，而打 tag 时炸等于发布失败。
+      - name: PowerShell syntax check (PS 5.1 parser)
+        shell: powershell
+        run: |
+          $failed = $false
+          foreach ($f in (Get-ChildItem scripts -Filter *.ps1 -Recurse)) {
+            $errors = $null
+            $tokens = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile(
+              $f.FullName, [ref]$tokens, [ref]$errors)
+            if ($errors.Count -gt 0) {
+              Write-Host "::error file=$($f.Name)::$($errors.Count) 个语法错误"
+              foreach ($e in $errors) {
+                Write-Host "  line $($e.Extent.StartLineNumber): $($e.Message)"
+              }
+              $failed = $true
+            } else {
+              Write-Host "OK: $($f.Name)"
+            }
+          }
+          if ($failed) { exit 1 }
+          exit 0   # 显式：否则 GH Actions 的 pwsh 会用残留的 $LASTEXITCODE 覆盖
+
+      # verify_sidecar.py 是 tauri:build 的前置闸。它最重要的行为是“缺件就报错
+      # 并退 1”，而这个分支在 Linux/开发机上不会被走到（exe 是 Windows 产物）。
+      # 先验错误分支真能拦住，再验正常分支能放过。
+      #
+      # 注意：下面两个“期望失败”的 step 末尾必须显式 exit 0。GitHub Actions 的
+      # pwsh 模板会追加 `exit $LASTEXITCODE`，而 python 退 1 会把 $LASTEXITCODE
+      # 停在 1——不写 exit 0 的话，step 会因为“预期内的失败”而被判红。
+      - name: verify_sidecar rejects missing exe
+        shell: pwsh
+        run: |
+          $exe = "client/src-tauri/sidecar-dist/psluyong-sidecar.exe"
+          if (Test-Path $exe) { Remove-Item $exe -Force }
+          python scripts/verify_sidecar.py
+          $code = $LASTEXITCODE
+          if ($code -eq 0) {
+            Write-Host "::error::缺 sidecar 时 verify_sidecar.py 居然退 0，打包链路失效"
+            exit 1
+          }
+          Write-Host "正确拦截，exit=$code"
+          exit 0
+
+      - name: verify_sidecar rejects tiny exe
+        shell: pwsh
+        run: |
+          $dir = "client/src-tauri/sidecar-dist"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $exe = Join-Path $dir "psluyong-sidecar.exe"
+          # 造一个 1KB 假 exe：能过“存在且非0字节”，但远低于体积下限
+          [System.IO.File]::WriteAllBytes($exe, (New-Object byte[] 1024))
+          python scripts/verify_sidecar.py
+          $code = $LASTEXITCODE
+          if ($code -eq 0) { Write-Host "::error::小文件居然放过，体积断言失效"; exit 1 }
+          Write-Host "正确拦截小文件，exit=$code"
+          exit 0
+
+      - name: verify_sidecar accepts plausible exe
+        shell: pwsh
+        run: |
+          $exe = "client/src-tauri/sidecar-dist/psluyong-sidecar.exe"
+          $fs = [System.IO.File]::Create($exe)
+          $fs.SetLength([int64](6MB))   # 刚过 5MB 下限
+          $fs.Close()
+          python scripts/verify_sidecar.py
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::6MB 产物被误拦，阈值或判定写错了"
+            exit 1
+          }
+          exit 0
+
+      # 收尾：别把假 exe 留在工作区影响后续步骤（runner 是一次性的，纯为了干净）
+      - name: Cleanup fake sidecar
+        if: always()
+        shell: pwsh
+        run: |
+          $exe = "client/src-tauri/sidecar-dist/psluyong-sidecar.exe"
+          if (Test-Path $exe) { Remove-Item $exe -Force }

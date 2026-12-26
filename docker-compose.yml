@@ -11,10 +11,16 @@ services:
     build: .
     # 流水线产出的镜像直接指定仓库地址：
     #   PSLUYONG_IMAGE=ghcr.io/<owner>/psluyong-lite
-    #   PSLUYONG_IMAGE_TAG=v1.2.3（或 sha-abc1234）
-    # 不设 PSLUYONG_IMAGE 时用本地 tag psluyong-lite:${PSLUYONG_IMAGE_TAG:-latest}，
-    # 与旧部署兼容。打 tag 规范与回退命令见 docs/DEPLOY.md 第五节「回滚」。
-    image: ${PSLUYONG_IMAGE:-psluyong-lite}:${PSLUYONG_IMAGE_TAG:-latest}
+    #   PSLUYONG_IMAGE_TAG=1.2.3（或 sha-abc1234）
+    # TAG 是**必填**（`?` 语法：不设就报错退出，不会启动）。
+    # 为什么不留 `:-latest` 回落：流水线只推版本号与 sha-<短SHA>，**不推 latest**
+    # （见 release.yml 注释：latest 会让 NAS 上的版本悄悄漂移）。回升到 latest 的结果
+    # 是 `docker pull` 报 manifest unknown，人看到的是"镜像没发出来"，实际是 tag 没填。
+    # 显式失败 + 一句人话提示，比拉错版本或误判安全得多。
+    #   本机构建：PSLUYONG_IMAGE_TAG=local docker compose up -d --build
+    #   流水线镜像：在 .env 设置 PSLUYONG_IMAGE_TAG=1.2.3 后 docker compose pull && docker compose up -d --no-build
+    # 打 tag 规范与回退命令见 docs/DEPLOY.md 第三节／第五节「回滚」。
+    image: ${PSLUYONG_IMAGE:-psluyong-lite}:${PSLUYONG_IMAGE_TAG:?必须设置 PSLUYONG_IMAGE_TAG - 例 1.2.0 或 sha-abc1234 - 本机构建填 local}
     container_name: psluyong-lite
     restart: unless-stopped
     ports:
@@ -30,6 +36,8 @@ services:
       IMAGES_MIRROR_DIR: ${IMAGES_MIRROR_DIR:-}
       # 数据库快照目录：建议指向第二块盘（见 DEPLOY.md §3.2）
       BACKUP_DIR: ${BACKUP_DIR:-/app/data/backups}
+      # 年度归档目录；单盘阶段在 /app/data/archive，以后切换第二块盘只改部署层。
+      ARCHIVE_DIR: ${ARCHIVE_DIR:-/app/data/archive}
     volumes:
       # NAS 共享文件夹挂到这里，重装容器不丢数据
       - ./server/data:/app/data
@@ -37,6 +45,18 @@ services:
       # - /volume2/backup/psluyong-images:/app/mirror
       # 数据库快照目标：另一块盘，配合 BACKUP_DIR=/app/backup
       # - /volume2/psluyong-backup:/app/backup
+      # 年度归档目标：另一块盘，配合 ARCHIVE_DIR=/app/archive
+      # - /volume2/psluyong-archive:/app/archive
+      #
+      # 事故响应（密钥泄露）需要在容器内改写 .env 止血。镜像里的 scripts/rotate_secrets.py
+      # 默认读 /app/.env，而 env_file 只把变量注入进程环境、**不挂文件**——不放开下面
+      # 这行就会「找不到 /app/.env」直接退 1。
+      # 不写模式后缀 = 默认读写（rw），轮换本来就要写回文件；合法的模式只有 `:ro` /
+      # `:rw`，没有 `:ro=false` 这种写法（曾写过，Compose 会静默丢掉，但规范未定义）。
+      # 单文件 bind mount 不允许 rename，脚本遇 EBUSY 会自动退化为原地写并告警。
+      # - ./.env:/app/.env
+      # 改完 .env 必须 `docker compose up -d` 重建容器，进程才读到新值。
+      # 不放这条也能止血：在宿主机改 .env 后同样 `up -d`（见 DEPLOY.md 第七节）。
     # 容器日志必须限流：json-file 默认无限增长，NAS 系统盘写满会连带
     # 其它容器一起挂，而且没有任何提示。
     logging:
@@ -49,10 +69,15 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 15s
+      # 首启要建表/迁移/建目录，NAS 上还能见到几十秒的冷启动；15s 会在正常启动
+      # 过程中就判 unhealthy（随后 healthy），日志里一堆假告警。放到 40s。
+      start_period: 40s
+      # 注意：Docker 的 `unhealthy` **不会**触发 restart: unless-stopped——那只管
+      # 进程退出。真正的自愈要么靠外部监控（Uptime Kuma 盯 /health/ready），
+      # 要么另加 autoheal 容器。后者会多一个容器、还要挂 docker.sock（等于把
+      # 宿主机 root 交给它），属架构变更，本仓库暂不引入，见 docs/DEPLOY.md §3.4。
     deploy:
-      # ⚠ 只能跑 1 份（两份 compose 同款）：日报「今天推过没有」是读—发—写三步、
-      #   中间无锁，两个副本会各推一遍。见 docs/DEPLOY.md §3.5。
+      # ⚠ 只能跑 1 份，防止重复执行夜间备份和图片镜像。见 docs/DEPLOY.md §3.5。
       resources:
         limits:
           cpus: "2"

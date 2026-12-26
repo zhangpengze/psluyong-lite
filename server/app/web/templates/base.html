@@ -1,3 +1,7 @@
+{% import 'brand.html' as brand with context %}
+{% macro icon(name) -%}
+<svg class="ws-icon" aria-hidden="true" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="{{ url_for('static', filename='workspace-icons.svg', v=asset_version()) }}#{{ name }}"/></svg>
+{%- endmacro %}
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -5,64 +9,167 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="color-scheme" content="light dark">
 <meta name="csrf-token" content="{{ csrf_token() }}">
-<title>{% block title %}工作台{% endblock %} · 期刊录用管理系统</title>
-<link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
+{% set runtime = runtime_identity() %}
+<meta name="runtime-fingerprint" content="{{ runtime.fingerprint }}">
+<meta name="runtime-started" content="{{ runtime.started_at }}">
+<meta name="runtime-mode" content="{{ runtime.mode }}">
+<title>{% block title %}工作台{% endblock %} · {{ brand.system_name }}</title>
+<link rel="icon" type="image/svg+xml" href="{{ brand.icon_url }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='app.css', v=asset_version()) }}">
+{% if acceptance_home %}
+<link rel="stylesheet" href="{{ url_for('static', filename='acceptance.css', v=asset_version()) }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='acceptance-summary.css', v=asset_version()) }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='acceptance-tools.css', v=asset_version()) }}">
+{% elif active in ('partners','templates') %}
+<link rel="stylesheet" href="{{ url_for('static', filename='partners.css', v=asset_version()) }}">
+{% endif %}
+<link rel="stylesheet" href="{{ url_for('static', filename='workspace.css', v=asset_version()) }}">
+{% if active in ('reports','partners','templates') %}
+<link rel="stylesheet" href="{{ url_for('static', filename='reports.css', v=asset_version()) }}">
+{% endif %}
+{% if active == 'partners' %}
+<script defer src="{{ url_for('static', filename='trend-readout.js', v=asset_version()) }}"></script>
+{% endif %}
+{% if active in ('accounts','account','client_setup') %}
+<link rel="stylesheet" href="{{ url_for('static', filename='accounts.css', v=asset_version()) }}">
+{% endif %}
+{% if active in ('records','partners','reports','templates') %}
+<link rel="stylesheet" href="{{ url_for('static', filename='supervisor.css', v=asset_version()) }}">
+{% endif %}
 {# 主题预设必须内联在 head：否则样式表先按亮色渲染一帧，切暗色时会白闪。
    等内联脚本全部外置后再改成 nonce + CSP。 #}
 <script>
 try {
   var t = localStorage.getItem('psluyong-theme');
+  if (localStorage.getItem('manager-rail') === '1') document.documentElement.classList.add('compact-nav');
   if (t === 'dark' || t === 'light') document.documentElement.setAttribute('data-theme', t);
 } catch (e) {}
 </script>
 </head>
 <body>
 <a class="skip-link" href="#main">跳到主要内容</a>
+<div id="runtime-stale" class="flash warn runtime-stale" role="status" hidden>
+  <span data-runtime-message>检测到代码已更新，请重新启动开发服务并刷新页面。</span>
+  <button type="button" class="btn ghost sm" data-runtime-reload>刷新页面</button>
+</div>
 
 <div class="shell">
   <aside class="sidebar">
-    <div class="brand">期刊录用管理<small>PS 模板批量生成 · 工作日志</small></div>
+    <button class="brand" type="button" aria-label="关于{{ brand.system_name }}" title="关于{{ brand.system_name }}" aria-haspopup="dialog" aria-controls="about-system">
+      <img src="{{ brand.icon_url }}" width="26" height="26" alt=""><span>{{ brand.system_name }}</span>
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7v2"/>
+      </svg>
+    </button>
+    <div class="nav-tools">
+      <button type="button" id="rail" aria-label="折叠导航" title="折叠导航">{{ icon('PanelLeft') }}</button>
+    </div>
 
     <nav aria-label="主导航">
-      <a href="{{ url_for('web.dashboard') }}" class="{{ 'active' if active == 'dashboard' }}"
+      <span class="nav-group">业务管理</span>
+      <a href="{{ url_for('web.dashboard', range='custom', start=nav_start, end=nav_end) if nav_start else url_for('web.dashboard') }}" id="overview-link" class="{{ 'active' if active == 'dashboard' }}"
          {% if active == 'dashboard' %}aria-current="page"{% endif %}>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
-        仪表盘
+        数据总览
       </a>
-      <a href="{{ url_for('web.records') }}" class="{{ 'active' if active == 'records' }}"
+      <span class="nav-group nav-subgroup">业务分析</span>
+      <a href="{{ url_for('partners.index', start=nav_start, end=nav_end) if nav_start else url_for('partners.index') }}" class="{{ 'active' if active == 'partners' }}"
+         {% if active == 'partners' %}aria-current="page"{% endif %}>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 7h2m2 0h2M9 11h2m2 0h2M10 21v-6h4v6"/></svg>
+        合作代理
+      </a>
+      <a href="{{ url_for('templates.index', range='custom', start=nav_start, end=nav_end) if nav_start else url_for('templates.index') }}" class="{{ 'active' if active == 'templates' }}" {% if active == 'templates' %}aria-current="page"{% endif %}>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 3h18v18H3zM3 10h18M10 10v11"/></svg>
+        期刊分析
+      </a>
+      <a href="{{ url_for('web.records', start=nav_start, end=nav_end) if nav_start else url_for('web.records') }}" class="{{ 'active' if active == 'records' }}"
          {% if active == 'records' %}aria-current="page"{% endif %}>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
         录用记录
       </a>
-      <a href="{{ url_for('web.reports') }}" class="{{ 'active' if active == 'reports' }}"
+      <a href="{{ (url_for('web.reports', day=nav_start) if nav_start == nav_end else url_for('periods.view', kind='custom', start=nav_start, end=nav_end)) if nav_start else url_for('web.reports') }}" class="{{ 'active' if active == 'reports' }}"
          {% if active == 'reports' %}aria-current="page"{% endif %}>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M9 12h7M9 16h5"/></svg>
-        每日日报
+        报表
+      </a>
+      <span class="nav-group">系统管理</span>
+      {% if me and me.is_admin %}
+      <a id="nav-health" href="{{ url_for('web.data_health') }}" class="{{ 'active' if active == 'health' }}"
+         {% if active == 'health' %}aria-current="page"{% endif %}>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>
+        同步与数据核对
+        {% set issues = attention if attention is defined else attention_count() %}
+        {% if issues or system_alerts %}<span class="nav-markers">
+          {% if system_alerts %}<span class="nav-alert {{ system_alert_tone }}" title="系统状态有 {{ system_alerts }} 项需关注" aria-hidden="true"></span>{% endif %}
+          {% if issues %}<span class="nav-issues" title="页面加载时有 {{ issues }} 组员工与设备待核查">{{ issues }}</span>{% endif %}
+        </span>{% endif %}
+      </a>
+      <a href="{{ url_for('accounts.index') }}" class="{{ 'active' if active == 'accounts' }}"
+         {% if active == 'accounts' %}aria-current="page"{% endif %}>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2M16 8h5M18.5 5.5v5"/></svg>
+        后台账号
+      </a>
+      <a href="{{ url_for('client_setup.index') }}" class="{{ 'active' if active == 'client_setup' }}"
+         {% if active == 'client_setup' %}aria-current="page"{% endif %}>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+        客户端接入
       </a>
       <a href="{{ url_for('web.audit') }}" class="{{ 'active' if active == 'audit' }}"
          {% if active == 'audit' %}aria-current="page"{% endif %}>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>
         操作日志
       </a>
+      <a href="{{ url_for('web.generation_issues') }}" class="{{ 'active' if active == 'generation_issues' }}"
+         {% if active == 'generation_issues' %}aria-current="page"{% endif %}>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.8 2.2 18a2 2 0 0 0 1.7 3h16.2a2 2 0 0 0 1.7-3L13.7 3.8a2 2 0 0 0-3.4 0Z"/></svg>
+        生成异常
+      </a>
+      <a href="{{ url_for('web.storage_archive') }}" class="{{ 'active' if active == 'storage' }}"
+         {% if active == 'storage' %}aria-current="page"{% endif %}>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 7c0 1.7 3.6 3 8 3s8-1.3 8-3-3.6-3-8-3-8 1.3-8 3Z"/><path d="M4 7v5c0 1.7 3.6 3 8 3s8-1.3 8-3V7M4 12v5c0 1.7 3.6 3 8 3s8-1.3 8-3v-5"/></svg>
+        存储与归档
+      </a>
+      <details class="nav-more">
+        <summary>更多</summary>
+        <a id="nav-health-more" href="{{ url_for('web.data_health') }}">同步与数据核对</a>
+        <a href="{{ url_for('accounts.index') }}">后台账号</a>
+        <a href="{{ url_for('client_setup.index') }}">客户端接入</a>
+        <a href="{{ url_for('web.audit') }}">操作日志</a>
+        <a href="{{ url_for('web.generation_issues') }}">生成异常</a>
+        <a href="{{ url_for('web.storage_archive') }}">存储与归档</a>
+      </details>
+      {% endif %}
     </nav>
 
     <div class="spacer"></div>
 
-    <button type="button" class="theme-btn" id="theme-toggle" aria-label="切换主题">
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M19 5l-1.5 1.5M6.5 17.5L5 19"/></svg>
-      <span class="theme-label">主题：跟随系统</span>
-    </button>
-
     {% if me %}
-      <div class="who">{{ me.username }}{% if me.is_admin %} · 管理员{% else %} · 只读{% endif %}</div>
-      <div class="who-login">上次登录 {{ prev_login|localtime('%m-%d %H:%M') }}</div>
-      {# 登出必须走 POST 表单：GET 链接可被跨站 <img> 强制触发，把人踢下线 #}
-      <form method="post" action="{{ url_for('web.logout') }}" class="logout-form">
-        <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-        <button type="submit">退出登录</button>
-      </form>
+    <details class="account-menu">
+      <summary title="账号菜单">
+        <span class="account-avatar" aria-hidden="true">{{ me.username[:1] }}</span>
+        <span class="account-menu-name">{{ me.username }}</span>
+      </summary>
+      <div class="account-menu-panel">
+        <div class="account-role">{% if me.is_admin %}管理员{% else %}只读{% endif %}</div>
+        {% if prev_login %}<div class="who-login">上次登录 {{ prev_login|localtime('%m-%d %H:%M') }}</div>{% endif %}
+        <a href="{{ url_for('accounts.password') }}" class="{{ 'active' if active == 'account' }}"
+           {% if active == 'account' %}aria-current="page"{% endif %}>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l2 2M14 9l2 2"/></svg>
+          修改密码
+        </a>
+        <button type="button" class="theme-menu-item" id="theme-toggle" aria-label="切换主题">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M19 5l-1.5 1.5M6.5 17.5L5 19"/></svg>
+          <span class="theme-label">主题：跟随系统</span>
+        </button>
+        {# 登出必须走 POST 表单：GET 链接可被跨站 <img> 强制触发，把人踢下线 #}
+        <form method="post" action="{{ url_for('web.logout') }}" class="logout-form">
+          <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+          <button type="submit" aria-label="退出登录" title="退出登录">{{ icon('LogOut') }}<span>退出登录</span></button>
+        </form>
+      </div>
+    </details>
     {% endif %}
+
   </aside>
 
   <main class="main" id="main">
@@ -83,6 +190,7 @@ try {
 <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="成品图预览" aria-hidden="true">
   <button type="button" class="close" data-close-overlay aria-label="关闭预览">&times;</button>
   <img id="lightbox-img" alt="">
+  <span id="lightbox-error" role="status" hidden>图片加载失败，请关闭预览后重试。</span>
 </div>
 
 {# 确认弹窗：替代原生 confirm，Promise 化后调用方写法几乎不变 #}
@@ -92,14 +200,33 @@ try {
     <h2 id="confirm-title" data-modal-title>请确认</h2>
     <p id="confirm-desc" data-modal-message></p>
     <div class="modal-actions">
-      <button type="button" class="btn ghost" data-modal-cancel>取消</button>
-      <button type="button" class="btn danger" data-modal-ok data-autofocus>确认</button>
+      {# 默认焦点必须落在「取消」：原来 data-autofocus 挂在危险按钮上，
+         弹窗一开误按回车就把记录删了。这里把 data-autofocus 挪给取消，
+         ui.js 对非危险操作（恢复）仍会显式把焦点给 OK 按钮。 #}
+      <button type="button" class="btn ghost" data-modal-cancel data-autofocus>取消</button>
+      <button type="button" class="btn danger" data-modal-ok>确认</button>
     </div>
   </div>
 </div>
 
+<dialog id="about-system" aria-labelledby="about-heading">
+  <form method="dialog">
+    <button type="submit" aria-label="关闭关于窗口">{{ icon('X') }}</button>
+    <img src="{{ brand.icon_url }}" width="64" height="64" alt="">
+    <h2 id="about-heading">{{ brand.system_name }}</h2>
+    <div>{{ brand.company }}</div>
+    <div class="about-version">版本 {{ brand.version }}</div>
+    <div class="about-runtime">运行源码 <code data-runtime-version>{{ runtime.short }} · {{ runtime.mode }}</code></div>
+    <div class="about-runtime">启动时间 <code data-runtime-started>{{ runtime.started_at }}</code></div>
+    <p>软件开发者　{{ brand.developer }}</p>
+  </form>
+</dialog>
 <script src="{{ url_for('static', filename='toast.js', v=asset_version()) }}"></script>
+<script src="{{ url_for('static', filename='theme.js', v=asset_version()) }}"></script>
 <script src="{{ url_for('static', filename='ui.js', v=asset_version()) }}"></script>
+<script src="{{ url_for('static', filename='table-layout.js', v=asset_version()) }}"></script>
+<script src="{{ url_for('static', filename='workspace.js', v=asset_version()) }}"></script>
+<script src="{{ url_for('static', filename='runtime-check.js', v=asset_version()) }}"></script>
 {% block scripts %}{% endblock %}
 </body>
 </html>

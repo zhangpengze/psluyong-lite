@@ -18,17 +18,16 @@ from ..models import STATUS_SUCCESS
 # CSV 导出列（顺序即表头）。中文表头给 Excel 用户看，列名保持与模型字段一致
 _EXPORT_HEADERS = [
     ("work_date", "工作日期"),
-    ("created_at", "提交时间"),
+    ("created_at", "入库时间"),
     ("employee_name", "员工"),
-    ("template_name", "模板"),
-    ("partner_name", "合作伙伴"),
+    ("journal_name", "所属期刊"),
+    ("template_name", "期刊时间"),
+    ("partner_name", "合作代理"),
     ("author", "作者"),
     ("title", "标题"),
-    ("processing_ms", "耗时(秒)"),
-    ("status", "状态"),
-    ("error_message", "错误信息"),
-    ("client_machine", "提交机器"),
-    ("ps_version", "PS版本"),
+    ("processing_ms", "生成耗时（秒）"),
+    ("client_machine", "提交设备"),
+    ("ps_version", "Photoshop 版本"),
     # 曾有「图片路径」列：Record.to_dict() 不含该键，列头有、数据恒空（审计 B3）。
     # 按 D1 方案 A 删列——导出文件也不该外泄服务器文件系统路径。
 ]
@@ -47,7 +46,7 @@ def _csv_safe(value) -> str:
 
 
 def _local_time(iso: str | None) -> str:
-    """提交时间与页面同一口径：库里是 UTC ISO，导出按配置时区显示。
+    """入库时间与页面同一口径：库里是 UTC ISO，导出按配置时区显示。
 
     直接导原始 ISO 的话，主管拿 CSV 和页面对账时所有时间差 8 小时——
     页面（localtime 过滤器）与导出必须看到同一个钟点。
@@ -86,8 +85,6 @@ def write_records_csv(rows, truncated_note: str = "") -> str:
             value = data.get(col)
             if col == "processing_ms" and value:
                 value = round(value / 1000, 1)  # 列头已注明单位是秒
-            elif col == "status":
-                value = "成功" if value == STATUS_SUCCESS else "失败"
             elif col == "created_at":
                 value = _local_time(value)
             row.append(_csv_safe(value))
@@ -96,3 +93,28 @@ def write_records_csv(rows, truncated_note: str = "") -> str:
         writer.writerow([])
         writer.writerow([truncated_note])
     return buf.getvalue()
+
+
+def export_filters_text(params: dict) -> str:
+    """用主管界面上的名称记录实际生效的导出条件。"""
+    labels = {
+        "overview_q": "总览代理或所属期刊",
+        "employee": "员工", "partner": "合作代理", "template_id": "模板文件名",
+        "journal_time": "期刊时间",
+        "journal_name": "所属期刊", "failure_group": "失败原因分类", "missing_template": "未填所属期刊",
+        "status": "投稿状态", "q": "关键词", "recovered": "重试后成功", "record_id": "记录编号",
+    }
+    parts = []
+    for key, value in params.items():
+        if key in ("start", "end"):
+            continue
+        if key == "unassigned":
+            parts.append("未填合作代理")
+            continue
+        if key in ("recovered", "missing_template"):
+            parts.append(labels[key])
+            continue
+        if key == "status":
+            value = "成功投稿" if value == STATUS_SUCCESS else value
+        parts.append(f"{labels.get(key, key)} {value}")
+    return " · ".join(parts)

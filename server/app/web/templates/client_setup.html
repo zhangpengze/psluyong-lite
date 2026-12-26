@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% set active = 'client_setup' %}
+{% block title %}客户端接入{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>客户端接入</h1>
+    <div class="sub">维护发给员工的服务器地址，连同连接密钥一键复制 · 员工在客户端「设置 → 连接」中粘贴</div>
+  </div>
+  <div class="actions">
+    <a class="btn ghost" href="{{ url_for('web.dashboard') }}">返回数据总览</a>
+  </div>
+</div>
+
+<section class="card mb-14 client-setup-send" aria-labelledby="client-send-title"
+         data-server-url="{{ info.server_url }}" data-api-key="{{ api_key }}" data-note="{{ info.note }}">
+  <h2 id="client-send-title">发给员工 <span class="card-meta">复制后通过公司内部渠道发送，请勿发到公开群</span></h2>
+  {% if info.server_url %}
+  <pre class="client-setup-preview" id="client-setup-text" tabindex="0">服务器地址：{{ info.server_url }}
+连接密钥：{{ api_key }}{% if info.note %}
+备注：{{ info.note }}{% endif %}</pre>
+  <div class="client-setup-actions">
+    <button class="btn" type="button" id="copy-connect-all">复制全部</button>
+    <button class="btn ghost" type="button" id="copy-connect-url">仅复制地址</button>
+    <button class="btn ghost" type="button" id="copy-connect-key">仅复制密钥</button>
+  </div>
+  {% if info.updated_by %}
+  <p class="form-hint">最近由 {{ info.updated_by }} 更新于 {{ info.updated_at|localtime('%Y-%m-%d %H:%M') }}</p>
+  {% endif %}
+  {% else %}
+  <p class="form-hint">先在下方保存员工可访问的服务器地址，保存后即可一键复制发送。</p>
+  {% endif %}
+</section>
+
+<section class="card mb-14" aria-labelledby="client-config-title">
+  <h2 id="client-config-title">接入信息</h2>
+  <form class="client-setup-form" method="post" action="{{ url_for('client_setup.save') }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <div class="field">
+      <label for="client-server-url">服务器地址（员工客户端填写的地址）</label>
+      <input id="client-server-url" name="server_url" type="url" required maxlength="200"
+             value="{{ info.server_url }}" placeholder="例如 http://192.168.1.10:8080"
+             autocomplete="off" spellcheck="false">
+      <p class="form-hint">填员工电脑能访问到的地址（内网 IP 或域名），不是 127.0.0.1——那是员工自己的电脑。</p>
+    </div>
+    <div class="field">
+      <label for="client-note">备注（选填，随复制内容一起发送）</label>
+      <input id="client-note" name="note" type="text" maxlength="200" value="{{ info.note }}"
+             placeholder="例如：连接后请在设置里点一次「检测生成环境」">
+    </div>
+    <button class="btn" type="submit">保存接入信息</button>
+  </form>
+</section>
+
+<section class="card" aria-labelledby="client-key-title">
+  <h2 id="client-key-title">连接密钥 <span class="card-meta">全公司共用 · 来源为服务器 .env 的 API_KEY</span></h2>
+  <div class="client-setup-keyrow">
+    <code class="client-setup-key" id="client-key-masked" aria-label="连接密钥（已打码）">{{ masked_key }}</code>
+    <button class="btn ghost sm" type="button" id="toggle-key" aria-pressed="false">显示</button>
+  </div>
+  <p class="form-hint">持有密钥可读取所有员工的记录，请勿外传。人员离职或怀疑泄露时：修改服务器 .env 中的 API_KEY 并重启服务，然后回到本页复制新密钥重新发给全员。</p>
+</section>
+
+<script src="{{ url_for('static', filename='client-setup.js', v=asset_version()) }}"></script>
+{% endblock %}

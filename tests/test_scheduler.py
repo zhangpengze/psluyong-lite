@@ -1,5 +1,5 @@
 """调度器测试：不起真 APScheduler 线程，假后端只记录注册参数；
-日报 / 夜维的推送出口统一 monkeypatch 捕获，断言捕获值而非内部调用序列"""
+失败留痕统一落在 ops_state（后台状态页展示），断言状态与日志而非推送"""
 
 from __future__ import annotations
 
@@ -54,36 +54,22 @@ def backend(monkeypatch):
 
 
 @pytest.fixture
-def ops_alerts(monkeypatch):
-    """捕获 push_ops_alert——调度器两条链路唯一的推送出口"""
-    captured: list[tuple[str, str]] = []
+def ops_states(app):
+    """每个用例前清空运维任务状态，读库断言失败留痕"""
+    from server.app.db import db
+    from server.app.models import OpsTaskState
 
-    def fake_alert(title: str, detail: str = "", kind: str = "ops"):
-        captured.append((title, detail))
-        return True, "已捕获"
+    with app.app_context():
+        OpsTaskState.query.delete()
+        db.session.commit()
 
-    monkeypatch.setattr(report_mod, "push_ops_alert", fake_alert)
-    return captured
+    def read(task):
+        from server.app.services.ops_state import get
 
+        with app.app_context():
+            return get(task)
 
-def _configure_bot(monkeypatch) -> None:
-    """把"推送通道已接好"摆齐。
-
-    调度器只在**配了推送通道**时才为"推失败"告警：没配的干净部署天天报红是噪音。
-    """
-    from bot import notifier
-
-    class _Sender:
-        name = "test"
-
-        def config_problem(self, need_group: bool = True) -> str:
-            return ""
-
-        def send_text(self, content, group_id=None, description="通知"):
-            return True, "ok"
-
-    monkeypatch.setattr(notifier, "_REGISTRY", {"test": _Sender()})
-    monkeypatch.setattr(Config, "REPORT_SENDER", "test")
+    return read
 
 
 def _cron_hm(trigger) -> tuple[str, str]:
@@ -113,16 +99,27 @@ def test_start_registers_three_jobs_on_config_schedule(app, backend, monkeypatch
     monkeypatch.setattr(Config, "REPORT_FINAL_MINUTE", 5)
     monkeypatch.setattr(Config, "BACKUP_HOUR", 4)
     monkeypatch.setattr(Config, "BACKUP_MINUTE", 15)
+    monkeypatch.setattr(Config, "TZ", "Asia/Shanghai")
+    monkeypatch.setattr(Config, "BUSINESS_TIMEZONE", "UTC")
 
     sched = _start(app, backend)
 
     assert sched.started is True
-    assert str(sched.timezone) == Config.TZ
+    assert str(sched.timezone) == Config.BUSINESS_TIMEZONE
+    cron_jobs = [
+        job for name, job in sched.jobs.items()
+        if name != "annual_archive_catchup"
+    ]
+    assert all(str(job["trigger"].timezone) == Config.BUSINESS_TIMEZONE for job in cron_jobs)
     assert set(sched.jobs) == {
+        "period_reports",
         "daily_report",
         "report_patrol",
         "nightly_maintenance",
         "retention_cleanup",
+        "annual_archive",
+        "annual_archive_catchup",
+        "diagnostics_retention",
     }
     # cron 时点必须来自 Config（防止写死后配了不生效）
     assert _cron_hm(sched.jobs["daily_report"]["trigger"]) == ("6", "30")
@@ -133,7 +130,9 @@ def test_start_registers_three_jobs_on_config_schedule(app, backend, monkeypatch
     assert callable(sched.jobs["daily_report"]["func"])
     assert callable(sched.jobs["report_patrol"]["func"])
     assert callable(sched.jobs["retention_cleanup"]["func"])
-    for job in sched.jobs.values():
+    for name, job in sched.jobs.items():
+        if name == "annual_archive_catchup":
+            continue
         assert job["misfire_grace_time"] == 3600
         assert job["coalesce"] is True            # 连续错过只补跑一次
 
@@ -145,10 +144,14 @@ def test_duplicate_start_is_ignored(app, backend):
 
     assert len(backend) == 1
     assert set(backend[0].jobs) == {
+        "period_reports",
         "daily_report",
         "report_patrol",
         "nightly_maintenance",
         "retention_cleanup",
+        "annual_archive",
+        "annual_archive_catchup",
+        "diagnostics_retention",
     }
 
 
@@ -173,67 +176,27 @@ def test_stop_scheduler_shuts_down_and_resets(app, backend):
 
 # ---------- 定时日报 job ----------
 
-def test_daily_job_runs_report_and_stays_quiet(app, backend, ops_alerts, monkeypatch):
-    """推送成功：跑一次日报、push=True、透传 app，不发任何运维告警"""
-    calls = []
+def test_daily_job_only_archives(app, backend, monkeypatch):
+    from unittest.mock import Mock
 
-    def fake_run_daily(a, day=None, push=True, record_status=True):
-        calls.append({"app": a, "push": push})
-        return {"pushed": True, "message": "推送成功",
-                "date": "2026-10-21", "path": "x"}
-
-    monkeypatch.setattr(report_mod, "run_daily", fake_run_daily)
-    sched = _start(app, backend)
-    _run_daily_job(sched)
-
-    assert len(calls) == 1
-    assert calls[0]["push"] is True
-    assert calls[0]["app"] is app
-    assert ops_alerts == []
+    archive = Mock(return_value={"message": "日报已存档"})
+    monkeypatch.setattr(report_mod, "run_daily", archive)
+    _run_daily_job(_start(app, backend))
+    archive.assert_called_once_with(app)
 
 
-def test_daily_job_alerts_when_configured_but_push_failed(app, backend, ops_alerts, monkeypatch):
-    """配了推送通道却推送失败 → 必须推群告警（后台徽标没人天天点开看）"""
-    _configure_bot(monkeypatch)
-    monkeypatch.setattr(report_mod, "run_daily",
-                        lambda *a, **k: {"pushed": False, "message": "已重试 3 次",
-                                         "date": "2026-10-21", "path": "x"})
-    sched = _start(app, backend)
-    _run_daily_job(sched)
-
-    assert ops_alerts == [("定时日报未推送成功", "日期 2026-10-21｜已重试 3 次")]
-
-
-def test_daily_job_stays_quiet_when_bot_unconfigured(app, backend, ops_alerts, monkeypatch):
-    """没配推送通道时不告警——同一通道本来就发不出去，告警只会堆日志"""
-    from bot import notifier
-
-    monkeypatch.setattr(notifier, "_REGISTRY", {})
-    monkeypatch.setattr(Config, "REPORT_SENDER", "")
-    monkeypatch.setattr(report_mod, "run_daily",
-                        lambda *a, **k: {"pushed": False,
-                                         "message": "未配置推送通道，已跳过推送",
-                                         "date": "2026-10-21", "path": "x"})
-    sched = _start(app, backend)
-    _run_daily_job(sched)
-
-    assert ops_alerts == []
-
-
-def test_daily_job_swallows_exception_and_alerts(app, backend, ops_alerts, monkeypatch):
-    """run_daily 抛异常：任务不能死（抛出即失败），告警详情截断在 200 字符内"""
+def test_daily_job_swallows_exception_and_logs(app, backend, monkeypatch, caplog):
+    """run_daily 抛异常：任务不能死（抛出即失败），异常必须留日志"""
     def boom(*a, **k):
         raise RuntimeError("database is locked " * 30)
 
     monkeypatch.setattr(report_mod, "run_daily", boom)
     sched = _start(app, backend)
-    _run_daily_job(sched)
+    with caplog.at_level(logging.ERROR, logger="bot.scheduler"):
+        _run_daily_job(sched)
 
-    assert len(ops_alerts) == 1
-    title, detail = ops_alerts[0]
-    assert title == "定时日报生成异常"
-    assert "RuntimeError" in detail and "database is locked" in detail
-    assert len(detail) <= 200
+    assert "定时日报执行失败" in caplog.text
+    assert "database is locked" in caplog.text
 
 
 # ---------- 次日终版巡检 job ----------
@@ -242,67 +205,26 @@ def _run_patrol_job(sched) -> None:
     sched.jobs["report_patrol"]["func"]()
 
 
-def test_patrol_job_quiet_on_success(app, backend, ops_alerts, monkeypatch):
-    """补推成功：只跑巡检，不发告警"""
-    calls = []
-    monkeypatch.setattr(
-        scheduler_mod, "patrol",
-        lambda a, today=None: calls.append(a) or {
-            "date": "2026-10-20", "pushed": True, "skipped": False,
-            "message": "推送成功", "missing": [],
-        },
-    )
+def test_patrol_job_archives_only(app, backend, monkeypatch):
+    from unittest.mock import Mock
+
+    archive = Mock(return_value={"date": "2026-10-20"})
+    monkeypatch.setattr(scheduler_mod, "patrol", archive)
     _run_patrol_job(_start(app, backend))
-
-    assert calls == [app]
-    assert ops_alerts == []
+    archive.assert_called_once_with(app)
 
 
-def test_patrol_job_quiet_when_nothing_changed(app, backend, ops_alerts, monkeypatch):
-    """内容没变（skipped）：一条消息都没发，不算失败，不该告警"""
-    _configure_bot(monkeypatch)
-    monkeypatch.setattr(
-        scheduler_mod, "patrol",
-        lambda a, today=None: {
-            "date": "2026-10-20", "pushed": True, "skipped": True,
-            "message": "内容与已推送版本一致，已跳过重复推送", "missing": [],
-        },
-    )
-    _run_patrol_job(_start(app, backend))
-
-    assert ops_alerts == []
-
-
-def test_patrol_job_alerts_when_final_push_failed(app, backend, ops_alerts, monkeypatch):
-    """终版补推失败：必须告警（群里缺的就是昨天那份终版）"""
-    _configure_bot(monkeypatch)
-    monkeypatch.setattr(
-        scheduler_mod, "patrol",
-        lambda a, today=None: {
-            "date": "2026-10-20", "pushed": False, "skipped": False,
-            "message": "error_code=40034102 主动消息失败, 无权限", "missing": [],
-        },
-    )
-    _run_patrol_job(_start(app, backend))
-
-    assert ops_alerts == [
-        ("日报终版补推失败", "日期 2026-10-20｜error_code=40034102 主动消息失败, 无权限")
-    ]
-
-
-def test_patrol_job_swallows_exception_and_alerts(app, backend, ops_alerts, monkeypatch):
-    """巡检抛异常：任务不能死，告警详情截断在 200 字符内"""
+def test_patrol_job_swallows_exception_and_logs(app, backend, monkeypatch, caplog):
+    """巡检抛异常：任务不能死，异常必须留日志"""
     def boom(*a, **k):
         raise RuntimeError("database is locked " * 30)
 
     monkeypatch.setattr(scheduler_mod, "patrol", boom)
-    _run_patrol_job(_start(app, backend))
+    with caplog.at_level(logging.ERROR, logger="bot.scheduler"):
+        _run_patrol_job(_start(app, backend))
 
-    assert len(ops_alerts) == 1
-    title, detail = ops_alerts[0]
-    assert title == "日报巡检异常"
-    assert "RuntimeError" in detail
-    assert len(detail) <= 200
+    assert "日报巡检执行失败" in caplog.text
+    assert "database is locked" in caplog.text
 
 
 # ---------- 夜间维护 job ----------
@@ -333,8 +255,8 @@ def _patch_nightly(monkeypatch, calls, *, backup=None, mirror=None, dir_size=Non
     monkeypatch.setattr(backup_mod, "dir_size_bytes", ok_dir_size)
 
 
-def test_nightly_backup_failure_alerts_but_other_steps_still_run(app, ops_alerts, monkeypatch):
-    """备份失败：告警带异常上下文，且镜像 / 磁盘检查不能被跳过"""
+def test_nightly_backup_failure_recorded_but_other_steps_still_run(app, ops_states, monkeypatch):
+    """备份失败：后台状态带异常上下文，且镜像 / 磁盘检查不能被跳过"""
     calls = {"backup": [], "mirror": [], "disk": []}
 
     def fail_backup():
@@ -344,29 +266,31 @@ def test_nightly_backup_failure_alerts_but_other_steps_still_run(app, ops_alerts
     monkeypatch.setattr(Config, "IMAGES_MIRROR_DIR", "mirror-out")
     monkeypatch.setattr(Config, "DISK_ALERT_GB", 20.0)
 
-    scheduler_mod.nightly_job()  # 任一步失败都不能让任务整体抛出
+    scheduler_mod.nightly_job(app)  # 任一步失败都不能让任务整体抛出
 
-    assert ops_alerts == [("数据库备份失败", "OSError: disk full")]
+    state = ops_states("backup")
+    assert state.status == "failed" and "OSError: disk full" in state.detail
     # 失败不中断：镜像与磁盘检查照样执行
     assert len(calls["mirror"]) == 1
     assert len(calls["disk"]) == 1
     assert calls["backup"][0][2] == Config.BACKUP_KEEP  # 保留份数来自配置
 
 
-def test_nightly_mirror_partial_failure_alerts(app, ops_alerts, monkeypatch):
-    """镜像有文件失败：必须告警，带失败数与目标目录"""
+def test_nightly_mirror_partial_failure_recorded(app, ops_states, monkeypatch):
+    """镜像有文件失败：状态记失败，带失败数"""
     calls = {"backup": [], "mirror": [], "disk": []}
     _patch_nightly(monkeypatch, calls, mirror=lambda: {"failed": 3, "copied": 5})
     monkeypatch.setattr(Config, "IMAGES_MIRROR_DIR", "mirror-out")
     monkeypatch.setattr(Config, "DISK_ALERT_GB", 20.0)
 
-    scheduler_mod.nightly_job()
+    scheduler_mod.nightly_job(app)
 
-    assert ops_alerts == [("图片镜像有文件失败", "失败 3 个｜目标 mirror-out")]
+    state = ops_states("mirror")
+    assert state.status == "failed" and "失败 3" in state.detail
 
 
-def test_nightly_mirror_exception_alerts_and_disk_check_still_runs(app, ops_alerts, monkeypatch):
-    """镜像整体抛异常：告警 + 后续磁盘检查继续"""
+def test_nightly_mirror_exception_recorded_and_disk_check_still_runs(app, ops_states, monkeypatch):
+    """镜像整体抛异常：状态记失败 + 后续磁盘检查继续"""
     calls = {"backup": [], "mirror": [], "disk": []}
 
     def boom():
@@ -376,41 +300,41 @@ def test_nightly_mirror_exception_alerts_and_disk_check_still_runs(app, ops_aler
     monkeypatch.setattr(Config, "IMAGES_MIRROR_DIR", "mirror-out")
     monkeypatch.setattr(Config, "DISK_ALERT_GB", 20.0)
 
-    scheduler_mod.nightly_job()
+    scheduler_mod.nightly_job(app)
 
-    assert ops_alerts == [("图片镜像失败", "RuntimeError: nas unreachable")]
+    state = ops_states("mirror")
+    assert state.status == "failed" and "RuntimeError: nas unreachable" in state.detail
     assert len(calls["disk"]) == 1  # 镜像炸了，磁盘检查也不能停
 
 
-@pytest.mark.parametrize("used_gb,threshold,expect_alert", [
+@pytest.mark.parametrize("used_gb,threshold,expect_warning", [
     (19.5, 20.0, False),   # 未到阈值不告警
     (20.0, 20.0, True),    # 正好等于阈值要告警（>= 而不是 >）
     (25.0, 20.0, True),    # 超阈值告警
     (25.0, 0.0, False),    # 阈值配 0 = 关闭告警
 ])
-def test_nightly_disk_threshold_boundary(app, ops_alerts, monkeypatch,
-                                         used_gb, threshold, expect_alert):
-    """磁盘占用按 >= 阈值告警；未配置镜像目录时镜像步骤整体跳过"""
+def test_nightly_disk_threshold_boundary(app, monkeypatch, caplog,
+                                         used_gb, threshold, expect_warning):
+    """磁盘占用按 >= 阈值记警告日志（状态页按同一阈值标红）；
+    未配置镜像目录时镜像步骤整体跳过"""
     calls = {"backup": [], "mirror": [], "disk": []}
     _patch_nightly(monkeypatch, calls, dir_size=lambda: int(used_gb * 1024 ** 3))
     monkeypatch.setattr(Config, "IMAGES_MIRROR_DIR", "")
     monkeypatch.setattr(Config, "DISK_ALERT_GB", threshold)
 
-    scheduler_mod.nightly_job()
+    with caplog.at_level(logging.WARNING, logger="bot.scheduler"):
+        scheduler_mod.nightly_job()
 
     assert calls["mirror"] == [], "未配置 IMAGES_MIRROR_DIR 时不应跑镜像"
-    if expect_alert:
-        assert len(ops_alerts) == 1
-        title, detail = ops_alerts[0]
-        assert title == "成品图占用已超阈值"
-        assert f"当前 {used_gb:.1f} GB" in detail
-        assert f"阈值 {threshold:.0f}" in detail
+    if expect_warning:
+        assert "成品图占用已超阈值" in caplog.text
+        assert f"当前 {used_gb:.1f} GB" in caplog.text
     else:
-        assert ops_alerts == []
+        assert "成品图占用已超阈值" not in caplog.text
 
 
-def test_nightly_disk_check_exception_does_not_break_run(app, ops_alerts, monkeypatch):
-    """磁盘检查抛异常：只记日志、不告警、不让任务整体失败"""
+def test_nightly_disk_check_exception_does_not_break_run(app, monkeypatch, caplog):
+    """磁盘检查抛异常：只记日志、不让任务整体失败"""
     calls = {"backup": [], "mirror": [], "disk": []}
 
     def boom():
@@ -420,7 +344,8 @@ def test_nightly_disk_check_exception_does_not_break_run(app, ops_alerts, monkey
     monkeypatch.setattr(Config, "IMAGES_MIRROR_DIR", "")
     monkeypatch.setattr(Config, "DISK_ALERT_GB", 20.0)
 
-    scheduler_mod.nightly_job()  # 抛出即失败
+    with caplog.at_level(logging.ERROR, logger="bot.scheduler"):
+        scheduler_mod.nightly_job()  # 抛出即失败
 
-    assert ops_alerts == []
+    assert "磁盘占用检查失败" in caplog.text
     assert calls["backup"] and calls["disk"]  # 前序步骤确实执行过

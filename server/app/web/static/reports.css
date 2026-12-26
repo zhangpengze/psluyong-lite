@@ -1,0 +1,140 @@
+/* 报表与历史列表共用后台主题。 */
+#reports-root { display:grid; grid-template-columns:minmax(0,1fr); gap:14px; }
+.rp-nav { margin-bottom:14px; }
+#reports-root .rp-nav { margin-bottom:0; }
+.rp-tools,.rp-heading,.rp-save,.rp-history,.rp-actions,.rp-toggle,.rp-tabs,.rp-flags,.rp-meta,.rp-brand {
+  display:flex; flex-wrap:wrap; align-items:center; gap:8px;
+}
+.rp-tools,.rp-heading,.rp-save,.rp-history { justify-content:space-between; }
+.rp-heading { gap:12px; }
+.rp-heading h1 { margin:0; font-size:var(--fs-h1); color:var(--text-strong); }
+#reports-root .sub,.rp-history .sub,.rp-foot { color:var(--muted); font-size:var(--fs-aux); line-height:1.6; margin-top:4px; }
+.rp-actions .btn { padding:8px 12px; }
+.rp-toggle { border:1px solid var(--line); border-radius:var(--radius); background:var(--card); padding:3px; gap:2px; }
+.rp-toggle a { color:var(--muted); padding:6px 12px; border-radius:5px; }
+.rp-toggle a[aria-current] { color:var(--primary); background:var(--primary-soft); font-weight:700; }
+.rp-toggle select { border:0; padding:6px; max-width:100%; font-size:var(--fs-aux); }
+.rp-stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; }
+.rp-stats .kpi { padding:14px 18px; }
+.rp-stats .kpi:first-child .value { color:var(--primary); }
+.rp-stats .kpi:last-child .value a { color:var(--orange); }
+.rp-stats a:hover { text-decoration:underline; }
+.rp-summary.card { border-left:3px solid var(--primary); overflow-wrap:anywhere; }
+.rp-summary h2 { margin-bottom:6px; }
+#rp-lines p { margin:2px 0; line-height:1.65; }
+.rp-change,.rp-flags { border-top:1px solid var(--line); margin-top:10px; padding-top:10px; font-size:var(--fs-aux); }
+.rp-change { color:var(--muted); }
+.rp-flags { gap:6px 16px; }
+.rp-flags strong { color:var(--orange); }
+.rp-save { padding:0 4px; }
+.rp-meta { color:var(--muted); gap:6px 18px; margin-bottom:12px; font-size:var(--fs-aux); }
+.rp-tabs { border-bottom:1px solid var(--line); gap:6px; }
+.rp-tabs a { padding:8px 14px; color:var(--muted); border-bottom:3px solid transparent; }
+.rp-tabs a[aria-current],.rp-tabs a:hover { color:var(--primary); border-color:var(--primary); text-decoration:none; font-weight:600; }
+.rp-section { min-width:0; scroll-margin:16px; }
+.rp-section .table-wrap { max-height:520px; }
+.rp-section .table-wrap table { min-width:0; }
+.rp-section :is(th,td):not(:first-child) { text-align:right; }
+.rp-section :is(th,td):first-child { min-width:110px; max-width:300px; overflow-wrap:anywhere; }
+#partners td:last-child { white-space:nowrap; }
+#matrix th { min-width:90px; max-width:160px; white-space:normal; overflow-wrap:anywhere; }
+#matrix tfoot { font-weight:700; background:var(--card-sub); }
+#issues :is(th,td):nth-child(2) { text-align:left; }
+.rp-trends { min-width:0; }
+.rp-bars { display:flex; gap:3px; overflow-x:auto; padding-bottom:6px; }
+.rp-bars+h2 { margin-top:18px; }
+.rp-bars a { flex:1 0 auto; display:flex; flex-direction:column; gap:4px; justify-content:flex-end;
+  align-items:center; color:var(--text); font-size:var(--fs-aux); padding:3px; min-width:28px; }
+.rp-bars a:hover { background:var(--primary-soft); text-decoration:none; }
+.rp-bars small { font-size:var(--fs-mini); color:var(--muted); }
+.rp-bars i { display:block; background:var(--primary); width:65%; max-width:40px; border-radius:4px 4px 0 0; }
+.rp-history { padding:14px 0; }
+.rp-history+.rp-history { border-top:1px solid var(--line); }
+.rp-history>div { flex:1 1 200px; }
+.rp-empty { padding:20px; color:var(--muted); text-align:center; }
+.rp-brand { display:none; }
+.rp-footer-links { display:flex; gap:14px; flex-wrap:wrap; }
+/* 窄桌面和平板上 30 天柱图放不进一行：改成多行网格，避免最新几天被横向藏起来。 */
+@media screen and (max-width:1420px) {
+  .rp-bars { display:grid; gap:6px 3px; overflow:visible; padding-bottom:0; align-items:end; }
+  .rp-bars.is-daily { grid-template-columns:repeat(15,minmax(0,1fr)); }
+  .rp-bars.is-monthly { grid-template-columns:repeat(6,minmax(0,1fr)); }
+  .rp-bars.is-daily.is-short { grid-template-columns:repeat(auto-fit,minmax(32px,1fr)); }
+  .rp-bars a { min-width:0; padding:3px 1px; }
+}
+@media screen and (max-width:900px) {
+  .rp-actions { gap:6px; }
+  .rp-actions .btn { padding:7px 10px; }
+  .rp-stats { gap:8px; }
+  .rp-stats .kpi { padding:12px; }
+}
+@media screen and (max-width:760px) {
+  #reports-root { gap:10px; }
+  .rp-nav { gap:5px; }
+  .rp-nav .chip { padding:5px 9px; }
+  .rp-stats { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .rp-stats .value { font-size:23px; }
+  .rp-heading h1 { font-size:18px; }
+  .rp-heading .rp-actions { display:grid; width:100%; grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .rp-heading .rp-actions .btn { padding:9px 3px; justify-content:center; }
+  .rp-tools .report-date { gap:6px; }
+  .rp-tools .report-date .btn { padding:8px; }
+  .rp-tabs { gap:4px; justify-content:space-between; }
+  .rp-tabs a { padding:8px 2px; font-size:var(--fs-aux); }
+  .rp-section th,.rp-section td { padding:9px 7px; font-size:var(--fs-aux); }
+  .rp-section :is(th,td):first-child { min-width:84px; max-width:114px; position:sticky; left:0; background:var(--card-sub); }
+  .rp-section .table-wrap { max-height:none!important; }
+  .rp-save { gap:6px; }
+  .rp-tools input[type=date],.rp-tools input[type=month] { width:124px; min-width:112px; padding:7px 4px; }
+  .rp-bars { display:grid; gap:6px 2px; overflow:visible; padding-bottom:0; align-items:end; }
+  .rp-bars.is-daily { grid-template-columns:repeat(10,minmax(0,1fr)); }
+  .rp-bars.is-monthly { grid-template-columns:repeat(4,minmax(0,1fr)); }
+  .rp-bars a { min-width:0; padding:3px 1px; }
+  .rp-bars small { font-size:10px; letter-spacing:-.02em; white-space:nowrap; }
+}
+@media screen and (max-width:360px) {
+  .rp-bars.is-daily { grid-template-columns:repeat(6,minmax(0,1fr)); }
+  .rp-bars.is-monthly { grid-template-columns:repeat(3,minmax(0,1fr)); }
+}
+#reports-root #rp-range-note.invalid { color:var(--red); }
+.rp-print-matrix { display:none; }
+@media print {
+  .rp-print-matrix { display:block; }
+  #matrix .rp-print-matrix + .table-wrap { display:none; }
+  #reports-root { display:block; color:var(--text); }
+  #reports-root>* { margin-bottom:12px; }
+  .rp-brand { display:flex; font-weight:700; }
+  .rp-screen,.rp-nav,.rp-foot { display:none!important; }
+  #reports-root .rp-section[hidden] { display:block!important; }
+  .rp-stats { grid-template-columns:repeat(4,minmax(0,1fr)); }
+  .rp-bars { display:flex; flex-wrap:wrap; overflow:visible; }
+  .rp-bars i { print-color-adjust:exact; }
+  .rp-bars a { flex:1 0 26px; font-size:10px; }
+  .rp-section :is(th,td),#matrix th { min-width:0!important; max-width:none!important; padding:5px 3px; white-space:normal; overflow-wrap:anywhere; }
+  .rp-section .table-wrap { max-height:none!important; overflow:visible; }
+  .rp-section td,.rp-section th { position:static!important; }
+  .rp-stats .value a::after { display:none; }
+  .rp-section .rp-meta a { display:none; }
+  .rp-section h2,.rp-meta,.rp-brand { break-after:avoid; }
+  .rp-section .table-wrap { overflow:visible!important; }
+  @page { margin:12mm; }
+}
+
+.report-download {position:relative}
+.report-download summary {list-style:none;cursor:pointer}
+.report-download>div {position:absolute;z-index:15;right:0;top:calc(100% + 6px);width:min(245px,82vw);padding:12px;display:grid;gap:6px;background:var(--card);border:1px solid var(--line);border-radius:9px;box-shadow:0 8px 30px #0002;text-align:center}
+.report-download small,.report-download strong {font-size:12px;color:var(--muted)}
+.report-download a:not(.btn) {padding:8px}
+@media screen {
+  #matrix td[style] {background:color-mix(in srgb,var(--primary) var(--heat),var(--card))}
+  #matrix td[style] a {display:block;color:var(--text);font-weight:600}
+  .rp-section thead th {position:sticky;top:0;background:var(--card-sub);z-index:2}
+  .rp-section tr> :first-child {position:sticky;left:0;background:var(--card);z-index:1}
+  .rp-section thead tr> :first-child {z-index:3;background:var(--card-sub)}
+}
+@media(max-width:760px) {
+  .report-download summary {width:100%}
+  .report-download .btn {min-height:42px}
+  .rp-tabs a {min-height:40px;display:flex;align-items:center}
+  .rp-stats .kpi {min-width:0}
+}

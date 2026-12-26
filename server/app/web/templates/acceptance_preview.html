@@ -1,0 +1,34 @@
+<section class="ac-preview">
+  {% set journal_only = not partner and not filters.unassigned %}
+  {% if journal_only %}
+  <h3>{{ filters.journal_name or '未填所属期刊' }} · {{ '匹配「' ~ filters.overview_q ~ '」的代理' if filters.overview_q else '全部代理' }}</h3>
+  {% else %}
+  <h3>{{ partner or '未填合作代理' }} · {{ filters.journal_name or ('未填所属期刊' if filters.missing_template else '匹配「' ~ filters.overview_q ~ '」的所属期刊' if filters.overview_q else '全部所属期刊') }}</h3>
+  {% endif %}
+  <div class="ac-periods">
+    {% for a,b,n in [(start,end,total),(prior_start,prior_end,previous)] %}
+    <div>
+      <span>{{ '本期' if loop.first else '对照期 · 完整工作日' }}{% if b==today %} · 今日进行中{% endif %}</span>
+      <strong>{{ '{:,}'.format(n) }} 个</strong>
+      <small>{{ a }}{% if a!=b %} 至 {{ b }}{% endif %}</small>
+    </div>
+    {% endfor %}
+  </div>
+  {% if total!=expected %}
+  <p class="ac-unassigned" role="status">首页为 {{ expected }} 个，当前为 {{ total }} 个。数据已变化，请刷新首页核对。</p>
+  {% endif %}
+  <h3>本期成功记录 <small>按入库时间倒序 · 显示 {{ rows|length }} / {{ total }} 条</small></h3>
+  {% for r in rows %}
+  <div class="ac-record">
+    {% if r.thumb_path or r.image_path %}
+      <a href="{{ url_for('records.get_record_image', record_id=r.id,preview=1) }}" target="_blank" rel="noopener" aria-label="新窗口查看成品图">
+        <img src="{{ url_for('records.get_record_image', record_id=r.id, thumb=1 if r.thumb_path else none,preview=1 if not r.thumb_path else none) }}" loading="lazy" alt="成品图">
+      </a>
+    {% else %}<span>无图</span>{% endif %}
+    <div><b>{{ r.title or '未填标题' }}</b>
+      <div>{{ r.author or '未填作者' }} · {{ (r.partner_name or '未填合作代理') if journal_only else (r.journal_name or '未填所属期刊') }}</div>
+      <small>工作日期 {{ r.work_date }} · {{ r.employee_name }}</small>
+    </div>
+  </div>
+  {% else %}<p>本期暂无成功记录。</p>{% endfor %}
+</section>

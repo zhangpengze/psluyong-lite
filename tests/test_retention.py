@@ -29,7 +29,7 @@ def _make_record(
         record = Record(
             work_date=utcnow().date(),
             employee_name="张三",
-            template_name="模板A",
+            template_name="模板A", journal_name="模板A",
             partner_name="客户A",
             author="作者",
             title=f"标题-{uuid.uuid4().hex[:8]}",
@@ -74,6 +74,19 @@ def test_purge_deletes_expired_records_and_images(app, clean_db, tmp_path, monke
     assert not (tmp_path / image).exists(), "原图必须跟着记录一起删"
     assert not (tmp_path / thumb).exists(), "缩略图同样要删"
     assert old_id not in _ids(app)
+
+
+def test_purge_counts_only_files_actually_removed(app, clean_db, tmp_path, monkeypatch):
+    """图片本就不在/删不掉时，清理统计不能把尝试次数当成功次数。"""
+    monkeypatch.setattr("server.app.storage.IMAGES_DIR", tmp_path)
+    image = _image_tree(tmp_path, "gone.jpg")
+    (tmp_path / image).unlink()  # 记录还引用着，但文件已被外部删掉
+    _make_record(app, deleted_days_ago=40, image_path=image, thumb_path="2026/01/01/never.jpg")
+
+    with app.app_context():
+        result = retention_service.purge_expired(retention_days=30)
+
+    assert result["records"] == 1 and result["images"] == 0
 
 
 def test_purge_keeps_records_inside_retention_window(app, clean_db, tmp_path, monkeypatch):

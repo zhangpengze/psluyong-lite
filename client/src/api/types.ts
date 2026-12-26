@@ -13,14 +13,19 @@ export interface ClientConfig {
   api_key: string
   employee_name: string
   ps_path: string
+  /** 钉住的 Photoshop 版本（版本专属 ProgID）；空 = 自动挑最高版本 */
+  ps_progid?: string
   output_dir: string
+  backup_enabled: boolean
+  backup_dir: string
   jpg_quality: number
   auto_clear: boolean
   last_template_id: string
   last_partner: string
-  last_author: string
   partners: string[]
   template_dir: string
+  template_catalog?: Record<string, { journal?: string; show?: boolean }>
+  journal_presets?: string[]
   author_placeholder: string
   title_placeholder: string
   /** 成品图命名：author=作者.jpg / author_title=作者_标题.jpg */
@@ -40,7 +45,12 @@ export interface ClientConfig {
   history_win_y: number
   settings_win_x: number
   settings_win_y: number
-  theme: string
+  theme: 'dark' | 'light' | 'system' | string
+  notice_enabled?: boolean
+  notice_position?: 'center' | 'top' | 'bottom_right'
+  notice_duration_ms?: number
+  /** 新手引导已完成/跳过（落盘在 config.json，跨窗口、清缓存都不会再弹） */
+  setup_wizard_done?: boolean
 }
 
 export interface TemplateItem {
@@ -48,10 +58,17 @@ export interface TemplateItem {
   name: string
   filename: string
   size: number
+  journal?: string
+  show?: boolean
+}
+
+export interface JournalPreset {
+  name: string
 }
 
 export interface ExportOk {
   ok: true
+  task_id?: string
   image_path: string
   image_name: string
   warnings: string[]
@@ -62,18 +79,25 @@ export interface ExportOk {
   record_id: number | null
   /** 413 等"这份文件永远传不上去"：已转入死信留档，不会自动补传 */
   dead_lettered?: boolean
-  /** 服务端已有同一条记录（幂等补记）：效果等同于 uploaded */
+  /** 服务端已有同一条记录，不能据此判断图片内容相同 */
   duplicate?: boolean
+  /** 本机图片已落盘，服务器结算仍在后台执行 */
+  local_complete?: boolean
+  syncing?: boolean
 }
 
 export interface ExportFail {
   ok: false
+  task_id?: string
   error: string
   warnings?: string[]
   /** 员工自己点的取消：不是失败，不该计入失败率，也不必"重新填写" */
   cancelled?: boolean
   /** PS 崩溃导致结果未知，需要人去输出目录确认 */
   uncertain?: boolean
+  /** 记录尚未落地；只有同时返回图片路径时才确认已出图。 */
+  unsettled?: boolean
+  image_path?: string
   /**
    * 跑太久被 sidecar 强制中止（PS 卡在对话框/大模板上，或前端已经关掉没人看着）。
    * 和 uncertain 同一类"结果未知"：图可能已经导出来了，必须去输出目录看一眼。
@@ -81,11 +105,16 @@ export interface ExportFail {
   timeout?: boolean
 }
 
-export type ExportResult = ExportOk | ExportFail
+export type ExportResult = (ExportOk | ExportFail) & {
+  snapshot?: { template_id: string; template_name?: string; partner_name: string; author: string; title: string; journal_name?: string }
+  dead_lettered?: boolean
+}
 
 export interface ExportStatusRunning {
   ok: true
-  state: 'running'
+  state: string
+  phase?: string
+  settling?: boolean
   finished: false
   elapsed_s: number
   heartbeat_stale: boolean
@@ -95,6 +124,8 @@ export interface HistoryItem {
   id: number
   work_date: string
   template_name: string
+  journal_name?: string
+  journal_time?: string
   partner_name: string
   author: string
   title: string
@@ -121,6 +152,20 @@ export interface PsInfo {
   found: boolean
   /** 手填的路径已失效：生成用自动识别的顶替，界面要提醒一句 */
   override_missing: boolean
+  /** 当前安装对应的版本专属 ProgID（绿色版可能为空） */
+  progid?: string
+  /** 本机全部已识别安装：多版本共存时设置页据此提供版本选择 */
+  installs?: PsInstallItem[]
+}
+
+export interface PsInstallItem {
+  path: string
+  version: string
+  /** 空 = 该安装没有版本专属 COM 登记，不能被钉住 */
+  progid: string
+  /** 安装目录名，如 Adobe Photoshop 2024 */
+  label: string
+  source: string
 }
 
 /**

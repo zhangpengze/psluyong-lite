@@ -54,6 +54,7 @@ def test_serve_only_binds_loopback():
     server.serve(app, _free_port())
 
     assert app.called[0]["host"] == "127.0.0.1"
+    assert app.called[0]["load_dotenv"] is False
 
 
 def test_probe_port_reports_squatter():

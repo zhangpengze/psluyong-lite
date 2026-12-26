@@ -1,0 +1,64 @@
+{% set diff = total - insight.old %}
+{% macro arrow(delta) -%}
+<b class="{{ 'ac-rise' if delta>0 else 'ac-fall' if delta<0 else '' }}">{{ '↑' if delta>0 else '↓' if delta<0 else '' }} {{ delta|abs }} 个</b>
+{%- endmacro %}
+{% macro change(delta) -%}
+<b class="{{ 'ac-rise' if delta>0 else 'ac-fall' if delta<0 else '' }}">{{ '{:+,}'.format(delta) if delta else '持平' }}</b>
+{%- endmacro %}
+{% macro source(item, journal=false) %}
+  {% set name,title = (none,item.name) if journal else (item.name,none) %}
+  {% set label = item.name or ('未填期刊' if journal else '未填合作代理') %}
+  <div class="oi-source">
+    {% if item.value %}
+    <a href="{{ records(name,title,item.value,true) }}" title="查看本期投稿">{{ label }}</a>
+    {% else %}
+    <a href="{{ url_for('web.records',start=insight.first,end=insight.last,status='success',partner=name or none,journal_name=title or none,unassigned=1 if name=='' else none,missing_template=1 if title=='' else none,overview_q=keyword or none) }}" title="查看对照期完整工作日">{{ label }}</a>
+    {% endif %}
+    <span>{{ item.old }} → {{ item.value }}</span>{{ change(item.delta) }}
+  </div>
+{% endmacro %}
+<div class="oi-head ac-board">
+  {% for title,value,unit in [('投稿总量',total,'个'),('合作代理',partners,'家'),('投稿期刊',stats.current.templates,'种'),('新增代理',insight.new|length,'家')] %}
+  <div>
+    <span>{{ title }}</span>
+    <div><strong>{{ '{:,}'.format(value) }}</strong> {{ unit }}</div>
+    {% if loop.first %}<small>较{{ baseline }} {{ arrow(diff) if diff else '持平' }}{% if insight.old %} · {{ '{:+.1%}'.format(diff/insight.old) }}{% endif %}</small>
+    {% elif loop.last %}<small{% if insight.new %} title="{{ insight.new|join('、') }}"{% endif %}>{{ insight.new[0] if insight.new else '暂无新增' }}{% if value>1 %}等 {{ value }} 家{% endif %}</small>
+    {% else %}<small>{{ baseline }} {{ (insight.partners if loop.index==2 else insight.journals)|selectattr('name')|selectattr('old')|list|length }} {{ unit }}</small>{% endif %}
+  </div>
+  {% endfor %}
+</div>
+<div class="oi-panels">
+  <section class="ac-panel ac-board">
+    <div class="ac-panel-head"><h2>投稿趋势</h2><div class="ac-legend"><span>本期</span><span>{{ baseline }}</span></div></div>
+    <div class="ac-caption">{{ '每小时' if insight.hourly and insight.cutoff else '每日' }}投稿量 · 对比 {{ insight.scope }}</div>
+    {% if insight.series|length > 1 %}
+    <div class="ac-plot" data-comparison="{{ insight.series|tojson|forceescape }}">
+      <div class="ac-axis"></div>
+      <div class="ac-lines" tabindex="0" role="slider" aria-label="查看同期投稿次数" aria-valuemin="1" aria-valuemax="{{ insight.series|length }}">
+        <svg viewBox="0 0 600 180" preserveAspectRatio="none" aria-hidden="true"></svg>
+        <div class="ac-ticks"></div>
+        <div class="ac-cursor" hidden><i></i><i></i><output></output></div>
+      </div>
+    </div>
+    {% else %}<p>{{ '首小时进行中' if insight.cutoff else '全天合计' }} · 本期 {{ total }} 个，{{ baseline }} {{ insight.old }} 个</p>{% endif %}
+  </section>
+  <section class="ac-panel ac-board">
+    <h2>重点关注</h2>
+    <div class="ac-caption">{{ baseline }} → 本期 · 净变化 {{ change(diff) }}</div>
+    {% for item in (insight.partners|selectattr('name')|selectattr('value')|selectattr('delta')|list)[:2] %}
+      {{ source(item) }}
+    {% else %}<p>已填写名称的代理投稿量暂无变化</p>{% endfor %}
+    {% for item in (insight.journals|selectattr('name')|selectattr('value')|selectattr('delta')|list)[:1] %}
+      {{ source(item,true) }}
+    {% endfor %}
+    <details id="oi-changes">
+      <summary>变化来源</summary>
+      {% for items,label in [(insight.partners,'合作代理'),(insight.journals,'期刊')] %}
+        <h3>{{ label }} · {{ baseline }} → 本期</h3>
+        {# 与主表同一口径：只列本期有投稿的组合，对照期独有的名称不进页面 #}
+        {% for item in items if item.value %}{{ source(item,label=='期刊') }}{% endfor %}
+      {% endfor %}
+    </details>
+  </section>
+</div>

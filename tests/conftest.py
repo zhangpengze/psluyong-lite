@@ -9,6 +9,12 @@ from io import BytesIO
 from pathlib import Path
 
 # 必须在导入 server.app.config 之前设置——模块级常量在 import 时就固化了
+if Path(tempfile.gettempdir()).resolve() == Path(__file__).resolve().parents[1]:
+    fallback = Path(tempfile.gettempdir()) / ".verify" / "pytest-temp"
+    fallback.mkdir(parents=True, exist_ok=True)
+    tempfile.tempdir = str(fallback)
+    os.environ["TEMP"] = os.environ["TMP"] = str(fallback)
+
 _TEST_DATA_DIR = Path(tempfile.mkdtemp(prefix="psluyong-lite-test-"))
 os.environ.setdefault("SECRET_KEY", "test-secret-key-for-pytest-only")
 os.environ.setdefault("API_KEY", "test-api-key-1234567890")
@@ -17,8 +23,6 @@ os.environ.setdefault("ADMIN_PASSWORD", "admin-pass-123")
 os.environ["DATA_DIR"] = str(_TEST_DATA_DIR)
 os.environ["ENABLE_SCHEDULER"] = "0"
 os.environ["PSLUYONG_DATA_DIR"] = str(_TEST_DATA_DIR / "client")
-# 默认不接任何推送通道：谁本机 .env 里配了真通道，也不该让测试往外发消息
-os.environ.pop("REPORT_SENDER", None)
 
 import pytest  # noqa: E402
 
@@ -97,9 +101,39 @@ def _reset_rate_limits():
 def clean_db(app):
     """每个用例前清空业务表，避免用例间互相污染"""
     with app.app_context():
-        from server.app.models import Record
+        from server.app.models import (
+            ArchiveItem,
+            ArchiveRun,
+            ClientConnectInfo,
+            GenerationAttempt,
+            GenerationEvent,
+            GenerationIssue,
+            GenerationIssueDaily,
+            Journal,
+            JournalAlias,
+            OpsTaskState,
+            Partner,
+            PartnerAlias,
+            PartnerProfile,
+            Record,
+            ReportRevision,
+        )
 
+        ArchiveItem.query.delete()
+        ArchiveRun.query.delete()
+        ClientConnectInfo.query.delete()
+        OpsTaskState.query.delete()
+        GenerationAttempt.query.delete()
+        GenerationEvent.query.delete()
+        GenerationIssue.query.delete()
+        GenerationIssueDaily.query.delete()
+        PartnerAlias.query.delete()
+        PartnerProfile.query.delete()
+        JournalAlias.query.delete()
         Record.query.delete()
+        Partner.query.delete()
+        Journal.query.delete()
+        ReportRevision.query.delete()
         db.session.commit()
     yield
 
@@ -119,41 +153,3 @@ def sample_image():
     return make
 
 
-# ---------- 假通知通道 ----------
-# 生产不内置任何通道（见 bot/notifier.py）；测试注册一个假通道，
-# 既能断言"发出去的文本"，又不需要真的联网。
-
-
-class FakeNotifier:
-    """记录所有出站文本；默认发送成功。`problem` 非空时模拟未配置。"""
-
-    name = "fake"
-
-    def __init__(self):
-        self.texts: list[str] = []
-        self.calls: list[tuple[str, str | None, str]] = []
-        self.ok = True
-        self.message = "推送成功"
-        self.problem = ""
-
-    def config_problem(self, need_group: bool = True) -> str:
-        return self.problem
-
-    def send_text(self, content, group_id=None, description="通知"):
-        self.calls.append((content, group_id, description))
-        if not self.ok:
-            return False, self.message
-        self.texts.append(content)
-        return True, self.message
-
-
-@pytest.fixture()
-def fake_notifier(monkeypatch):
-    """注册一个假通知通道并设为当前通道；用例结束后摘掉。"""
-    from bot import notifier
-
-    fake = FakeNotifier()
-    notifier.register(fake)
-    monkeypatch.setattr(Config, "REPORT_SENDER", "fake")
-    yield fake
-    notifier._REGISTRY.pop("fake", None)

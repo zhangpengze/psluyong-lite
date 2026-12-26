@@ -18,27 +18,46 @@ ps.lock 进程锁：Windows 下 Photoshop 的 COM 对象同一时刻只能被一
 from __future__ import annotations
 
 import faulthandler
+import hashlib
 import json
 import logging
 import os
 import sys
 import threading
-import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import parent_watch
+from .file_locks import acquire_ps_lock, release_ps_lock, terminal_lock
 
 logger = logging.getLogger(__name__)
 
 HEARTBEAT_INTERVAL_S = 2.0
 
 
+def template_version(path: Path) -> str:
+    """在 worker 读取 PSD 内容标识，文件无法读取时仍由原生成流程报告错误。"""
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    except OSError:
+        return ""
+
+
 def write_json_atomic(path: Path, payload: dict) -> None:
     """先写临时文件再 os.replace，读方永远不会看到半截 JSON"""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    # worker 与 sidecar 可能同时写同一个终态（完成/取消/超时）。临时名必须
+    # 带进程和线程标识，否则两边会抢同一个 .tmp，在 replace 时互相报文件不存在。
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def read_json(path: Path) -> dict | None:
@@ -48,36 +67,19 @@ def read_json(path: Path) -> dict | None:
         return None
 
 
-def _acquire_ps_lock(lock_path: Path, timeout_s: float = 10.0) -> object:
-    """跨进程互斥锁。返回持有句柄（供释放），拿不到抛 RuntimeError。"""
-    import msvcrt  # type: ignore  # 本客户端只跑 Windows
+def write_terminal_if_absent(path: Path, payload: dict) -> bool:
+    """终态只接受第一次写入，返回本次是否写入成功。
 
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    fh = open(lock_path, "a+")
-    deadline = time.monotonic() + timeout_s
-    while True:
-        try:
-            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
-            return fh
-        except OSError:
-            if time.monotonic() >= deadline:
-                fh.close()
-                raise RuntimeError(
-                    "Photoshop 正被另一个任务占用，请等它结束后再试"
-                ) from None
-            time.sleep(0.3)
-
-
-def _release_ps_lock(fh) -> None:
-    import msvcrt  # type: ignore
-
-    try:
-        fh.seek(0)
-        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-    except OSError:
-        pass  # 进程退出也会释放，这里尽力而为
-    finally:
-        fh.close()
+    取消、超时、worker 完成/异常和崩溃巡查都通过同一把跨进程锁判断。
+    没有它时，“读到不存在 -> 写 cancelled”和 worker 的“写 done”仍可能
+    交错，最后落盘者会覆盖已经发生的事实。
+    """
+    lock_path = path.with_name(f".{path.name}.lock")
+    with terminal_lock(lock_path):
+        if read_json(path) is not None:
+            return False
+        write_json_atomic(path, payload)
+        return True
 
 
 def attach_file_logger(filename: str, max_bytes: int = 2 * 1024 * 1024, backups: int = 3) -> None:
@@ -122,7 +124,10 @@ def run(task_dir: Path) -> None:
 
     params = read_json(task_dir / "params.json")
     if params is None:
-        write_json_atomic(task_dir / "status.json", {"state": "error", "message": "任务参数缺失或损坏"})
+        write_terminal_if_absent(
+            task_dir / "status.json",
+            {"state": "error", "message": "任务参数缺失或损坏", "error_code": "CLIENT.INVALID_TASK"},
+        )
         return
 
     stop_heartbeat = threading.Event()
@@ -138,13 +143,15 @@ def run(task_dir: Path) -> None:
     threading.Thread(target=beat, name="heartbeat", daemon=True).start()
 
     lock_fh = None
+    version = ""
     try:
         from .config import app_data_dir
 
-        lock_fh = _acquire_ps_lock(app_data_dir() / "ps.lock")
+        lock_fh = acquire_ps_lock(app_data_dir() / "ps.lock")
 
         from core import ExportRequest, run_export
 
+        version = template_version(Path(params["template_path"]))
         result = run_export(
             ExportRequest(
                 template_path=Path(params["template_path"]),
@@ -156,29 +163,42 @@ def run(task_dir: Path) -> None:
                 author_placeholder=params.get("author_placeholder") or "{{作者}}",
                 title_placeholder=params.get("title_placeholder") or "{{标题}}",
                 ps_path=params.get("ps_path", ""),
+                ps_progid=params.get("ps_progid", ""),
                 filename_rule=params.get("filename_rule") or "author_title",
-            )
+            ),
+            on_phase=lambda phase: write_json_atomic(task_dir / "phase.json", {"phase": phase}),
         )
-        write_json_atomic(
+        write_terminal_if_absent(
             task_dir / "status.json",
             {
                 "state": "done",
                 "success": result.success,
+                "generated_at": datetime.now(timezone.utc).isoformat() if result.success else "",
+                "template_version": version,
                 "image_path": str(result.image_path) if result.image_path else "",
                 "message": result.message,
                 "warnings": result.warnings,
                 "duration_ms": result.duration_ms,
+                "error_code": result.error_code,
             },
         )
     except Exception as exc:  # noqa: BLE001 - 终态必须落盘，任何异常都不能静默
         logger.exception("worker 执行失败")
-        write_json_atomic(
+        write_terminal_if_absent(
             task_dir / "status.json",
-            {"state": "error", "message": f"生成模块异常: {exc}"},
+            {"state": "error", "template_version": version, "message": f"生成模块异常: {exc}",
+             "error_code": "CLIENT.WORKER_EXCEPTION"},
         )
     finally:
         if lock_fh is not None:
-            _release_ps_lock(lock_fh)
+            try:
+                from core.ps_service import get_ps_service
+
+                get_ps_service().disconnect()
+            except Exception:
+                logger.exception("释放 Photoshop 连接失败")
+            finally:
+                release_ps_lock(lock_fh)
         stop_heartbeat.set()
         crash_log.close()
 

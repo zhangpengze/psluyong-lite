@@ -30,8 +30,12 @@ export function isServerUrlConfigured(v: string | null | undefined): boolean {
   const raw = (v ?? '').trim()
   if (!raw || !isHttpUrl(raw)) return false
   try {
-    const host = new URL(raw).hostname.toLowerCase()
-    return !['127.0.0.1', 'localhost', '0.0.0.0', '::1', '[::1]'].includes(host)
+    const url = new URL(raw)
+    const host = url.hostname.toLowerCase().replace(/\.$/, '')
+    // 仅在本机验收构建中允许明确指定的回环服务，普通发行包仍要求配置服务器。
+    if (host === '127.0.0.1' && url.port && !url.username && !url.password &&
+        url.href === import.meta.env.VITE_LOCAL_ACCEPTANCE_ORIGIN + '/') return true
+    return !host.startsWith('127.') && !['localhost', '0.0.0.0', '[::]', '[::1]'].includes(host)
   } catch {
     return false
   }
@@ -47,4 +51,13 @@ const WIN_ABS = /^[A-Za-z]:[\\/]/
 
 export function isWinAbsPath(v: string): boolean {
   return !v.trim() || WIN_ABS.test(v.trim())
+}
+
+export function validOutput(value: string) {
+  return !!value.trim() && isWinAbsPath(value)
+}
+
+export function validBackup(form: { backup_enabled: boolean; backup_dir: string; output_dir: string }) {
+  const normalize = (value: string) => value.trim().replace(/[\\/]+/g, '\\').replace(/\\$/, '').toLowerCase()
+  return !form.backup_enabled || (validOutput(form.backup_dir) && normalize(form.backup_dir) !== normalize(form.output_dir))
 }

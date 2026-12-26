@@ -9,7 +9,13 @@ __pycache__/
 !.env.example
 server/data/
 *.db
+server/backup/dev-db-*/
 .pytest_cache/
+# pytest 的临时目录：沙箱里 tempfile.gettempdir() 会被逼回仓库根，
+# 于是根目录下长出 pytest-of-<用户名>/ 以及 conftest 的 psluyong-lite-test-*/
+# （曾经 13 个一起被 git add -A 待命提交，手动清掉过一次）。
+pytest-of-*/
+psluyong-lite-test-*/
 client/node_modules/
 client/dist/
 client/src-tauri/target/
@@ -20,17 +26,33 @@ logs/
 
 # 本地演示产物
 .shots/
+.screenshots/
 .verify/
 .demo-client/
 .demo-output/
 .pytest_cache/
+.ruff_cache/
 
 # WorkBuddy 项目数据（记忆/日志），不属于源码
 .workbuddy/
+.ai-memory/
+.mimocode/
+psluyong-diag-*/
+ps-audit-*/
+ps-report-*/
+ps-ui-*/
+
+# 依赖安装与临时目录异常落到仓库根目录时，不应成为项目文件
+/pip-build-tracker-*/
+/pip-ephem-wheel-cache-*/
+/pip-install-*/
+/tmp????????/
 
 # NAS 打包产物与随包数据（scripts/package_nas.py 默认输出到桌面，
 # 这里兜住 --out 指到仓库内、或手动把 data/ 拷到 deploy 下的情况）
 psluyong-lite-nas-*.zip
+/build/
+/output/
 deploy/nas/data/
 
 # 覆盖率产物（pytest-cov）
@@ -44,3 +66,17 @@ _seed_dashboard.py
 # 本地 UI/交互验收截图（Computer Use / 手工截图），不是源码
 cu_shot_*.png
 /320
+
+# 本地开发数据目录：含 config.json（API Key 等真实凭据）、队列、日志、探针脚本，绝不入库
+.devdata/
+client/.webview2-dev/
+client/.npmrc
+
+# Playwright accessibility 快照与本地复现目录（含 SQLite 库/缓存），不是源码
+/accounts.yaml
+/dashboard.yaml
+/login-wrong.yaml
+/records.yaml
+psluyong-navigation-*/
+psluyong-numeric-*/
+psluyong-repro-*/

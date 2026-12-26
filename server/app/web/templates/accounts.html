@@ -1,0 +1,116 @@
+{% extends "base.html" %}
+{% set active = 'accounts' %}
+{% block title %}后台账号{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>后台账号</h1>
+    <div class="sub">管理登录身份、角色与启停状态 · 共 {{ users|length }} 个账号，{{ active_admin_count }} 个有效管理员</div>
+  </div>
+  <div class="actions">
+    <a class="btn ghost" href="{{ url_for('web.dashboard') }}">返回数据总览</a>
+  </div>
+</div>
+
+<section class="card mb-14 account-create">
+  <h2>新建账号</h2>
+  <p class="form-hint">管理员可维护账号和报表；只读账号可查看与导出记录。新账号密码至少 {{ min_password_length }} 位。</p>
+  <form class="account-create-form" method="post" action="{{ url_for('accounts.create') }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <div class="field">
+      <label for="new-username">账号</label>
+      <input id="new-username" name="username" type="text" required minlength="2" maxlength="64"
+             autocomplete="off" spellcheck="false" placeholder="例如 zhangsan">
+    </div>
+    <div class="field">
+      <label for="new-password">初始密码</label>
+      <input id="new-password" name="password" type="password" required
+             minlength="{{ min_password_length }}" maxlength="{{ max_password_length }}"
+             autocomplete="new-password">
+    </div>
+    <div class="field">
+      <label for="new-password-confirm">确认密码</label>
+      <input id="new-password-confirm" name="password_confirm" type="password" required
+             minlength="{{ min_password_length }}" maxlength="{{ max_password_length }}"
+             autocomplete="new-password">
+    </div>
+    <div class="field">
+      <label for="new-role">角色</label>
+      <select id="new-role" name="role">
+        <option value="viewer">只读</option>
+        <option value="admin">管理员</option>
+      </select>
+    </div>
+    <button class="btn" type="submit">创建账号</button>
+  </form>
+</section>
+
+<section class="card account-directory" aria-labelledby="account-directory-title">
+  <h2 id="account-directory-title">账号列表 <span class="card-meta">停用或重置密码后旧会话立即失效</span></h2>
+  <div class="account-list">
+    {% for u in users %}
+      {% set sole_admin = u.is_admin and u.is_active and active_admin_count == 1 %}
+      <article class="account-item {{ 'is-inactive' if not u.is_active }}">
+        <div class="account-identity">
+          <div class="account-title">
+            <strong>{{ u.username }}</strong>
+            {% if u.id == me.id %}<span class="tag mute">当前账号</span>{% endif %}
+          </div>
+          <div class="account-meta">最近登录 {{ u.last_login_at|localtime('%Y-%m-%d %H:%M') }} · 创建于 {{ u.created_at|localtime('%Y-%m-%d') }}</div>
+        </div>
+        <div class="account-badges">
+          <span class="tag {{ 'ok' if u.is_admin else 'mute' }}">{{ role_labels.get(u.role, u.role) }}</span>
+          <span class="tag {{ 'ok' if u.is_active else 'bad' }}">{{ '有效' if u.is_active else '已停用' }}</span>
+        </div>
+        <details class="account-manage">
+          <summary>管理此账号</summary>
+          <div class="account-controls">
+            <form class="account-control" method="post" action="{{ url_for('accounts.update_role', user_id=u.id) }}">
+              <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+              <label for="role-{{ u.id }}">账号角色</label>
+              <div class="account-inline">
+                <select id="role-{{ u.id }}" name="role" {{ 'disabled' if sole_admin }}>
+                  {% for value, label in role_labels.items() %}
+                    <option value="{{ value }}" {{ 'selected' if u.role == value }}>{{ label }}</option>
+                  {% endfor %}
+                </select>
+                <button class="btn ghost sm" type="submit" {{ 'disabled' if sole_admin }}>保存角色</button>
+              </div>
+              {% if sole_admin %}<span class="account-note">唯一的有效管理员不能降级</span>{% endif %}
+            </form>
+
+            <form class="account-control" method="post" action="{{ url_for('accounts.update_status', user_id=u.id) }}" data-confirm="{{ '停用账号' if u.is_active else '恢复账号' }}" data-confirm-message="{{ '停用后旧会话立即失效，且无法再登录。确定继续？' if u.is_active else '恢复后该账号可以重新登录。确定继续？' }}">
+              <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+              <input type="hidden" name="action" value="{{ 'disable' if u.is_active else 'enable' }}">
+              <span class="account-label">登录状态</span>
+              <button class="btn sm {{ 'ghost danger-text' if u.is_active else 'ghost' }}" type="submit"
+                      {{ 'disabled' if u.is_active and (u.id == me.id or sole_admin) }}>
+                {{ '停用账号' if u.is_active else '恢复账号' }}
+              </button>
+              {% if u.is_active and u.id == me.id %}<span class="account-note">不能停用当前登录账号</span>
+              {% elif sole_admin %}<span class="account-note">需至少保留一个有效管理员</span>{% endif %}
+            </form>
+
+            <form class="account-control account-reset" method="post" action="{{ url_for('accounts.reset_password', user_id=u.id) }}" data-confirm="重置 {{ u.username }} 的密码" data-confirm-message="确认后旧会话立即失效，请把新密码另行告知该账号。">
+              <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+              <input type="text" name="username" value="{{ u.username }}" autocomplete="username"
+                     hidden readonly aria-hidden="true">
+              <label for="reset-{{ u.id }}">重置密码</label>
+              <div class="account-reset-fields">
+                <input id="reset-{{ u.id }}" name="password" type="password" required
+                       minlength="{{ min_password_length }}" maxlength="{{ max_password_length }}"
+                       autocomplete="new-password" placeholder="新密码">
+                <input name="password_confirm" type="password" required
+                       minlength="{{ min_password_length }}" maxlength="{{ max_password_length }}"
+                       autocomplete="new-password" aria-label="{{ u.username }} 确认新密码" placeholder="再次输入">
+                <button class="btn ghost sm" type="submit">重置密码</button>
+              </div>
+            </form>
+          </div>
+        </details>
+      </article>
+    {% endfor %}
+  </div>
+</section>
+{% endblock %}

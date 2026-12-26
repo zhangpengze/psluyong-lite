@@ -2,7 +2,7 @@
 
 核心约定：
 - 网络断（status=0）不该消耗重试次数——员工的记录不是"坏数据"
-- 400/409/422 是"这条数据本身有问题"，重试一万次也一样，直接丢
+- 400/409/422 停止自动重试，未确认重复的成品保留副本
 - 401/403/404 是环境/配置问题（Key 轮换没同步、地址指向旧版本），
   **记录必须保留**——2026-10-24 修的就是这里：旧版一律 remove()，
   换 Key 的瞬间整批积压静默消失，界面还显示成补传成功
@@ -73,6 +73,17 @@ class FakeClient:
 
 def _enqueue(author: str = "张三") -> None:
     queue.enqueue({"author": author, "title": "论文"}, None)
+
+
+def test_rejected_business_fields_preserved(qdir):
+    class Invalid:
+        def submit_record(self, fields, image_path):
+            raise ServerError("日期错误", 400, {"preserve": True})
+
+    _enqueue()
+    result = queue.flush(Invalid())
+    assert result["sent"] == result["remaining"] == 0
+    assert len(list(qdir[1].glob("*.json"))) == 1
 
 
 def test_flush_success_removes_record(qdir):
@@ -342,7 +353,8 @@ def test_retry_dead_then_flush_succeeds(qdir):
     pending, dead = qdir
     dead.mkdir(parents=True, exist_ok=True)
     (dead / "20260101_000000_abcdef.json").write_text(
-        json.dumps({"fields": {"author": "张三"}, "failures": 5}, ensure_ascii=False),
+        json.dumps({"fields": {"author": "张三", "employee_name": queue.load_config().employee_name},
+                    "server_url": queue.load_config().server_url.rstrip("/"), "failures": 5}, ensure_ascii=False),
         encoding="utf-8",
     )
 
@@ -439,13 +451,62 @@ def test_buffer_cleaned_after_successful_send(qdir, tmp_path):
     assert _buffer_files() == []
 
 
-def test_buffer_cleaned_after_business_reject(qdir, tmp_path):
-    """400/409/422 是这条数据本身不行：记录删了，副本也不该留着"""
-    queue.enqueue({"author": "张三"}, str(_fake_image(tmp_path)))
+@pytest.mark.parametrize("status", [400, 409, 422])
+def test_rejected_image_can_be_recovered_without_blocking_next(qdir, tmp_path, status):
+    image = _fake_image(tmp_path)
+    original = image.read_bytes()
+    queue.enqueue({"author": "张三", "status": "success"}, str(image))
+    image.unlink()
+    result = queue.flush(FakeClient([status]))
+    assert result["dead"] == 1 and result["sent"] == result["remaining"] == 0
+    letter, = queue.dead_letters()
+    item = queue.load(letter)
+    assert str(status) in item["dead_reason"]
+    assert Path(item["buffered_image"]).read_bytes() == original
+    _enqueue("李四")
+    assert queue.flush(FakeClient([None]))["sent"] == 1
+    assert queue.retry_dead()["restored"] == 1
+    client = FakeClient([None])
+    assert queue.flush(client)["sent"] == 1 and client.existing == [True]
+    assert not queue.dead_letters() and not _buffer_files()
 
-    queue.flush(FakeClient([422]))
 
-    assert _buffer_files() == []
+def test_confirmed_duplicate_finishes_retry(qdir, tmp_path):
+    class Duplicate:
+        def submit_record(self, fields, image_path):
+            raise ServerError("已存在", 409, {"duplicate": True, "data": {"id": 12}})
+
+    image = _fake_image(tmp_path)
+    queue.enqueue({"status": "success"}, str(image))
+    result = queue.flush(Duplicate())
+    assert result["skipped"] == 1 and result["remaining"] == result["dead"] == 0
+    assert image.exists() and not _buffer_files()
+
+
+def test_idempotency_conflict_is_not_marked_as_confirmed_duplicate(qdir, tmp_path):
+    class Conflict:
+        def submit_record(self, fields, image_path):
+            raise ServerError("冲突", 409, {
+                "duplicate": True, "code": "RECORD.IDEMPOTENCY_CONFLICT",
+                "same_attempt": False, "data": {"id": 1},
+            })
+
+    image = _fake_image(tmp_path)
+    queue.enqueue({"status": "success"}, str(image))
+    result = queue.flush(Conflict())
+    assert result["skipped"] == 0 and result["dead"] == 1
+    assert queue.dead_letters()
+
+
+def test_incomplete_json_does_not_block_flush(qdir):
+    path = queue.enqueue({"author": "张三"}, None)
+    queue.rewrite(path, {})
+    _enqueue("李四")
+    result = queue.flush(FakeClient([None]))
+    assert result["sent"] == result["skipped"] == 1
+    assert result["dead"] == 0  # 无法确认归属，不能算在当前员工名下。
+    letter, = queue.dead_letters()
+    assert queue.load(letter)["corrupt_raw"] == "{}"
 
 
 def test_record_without_image_is_not_treated_as_lost(qdir):
@@ -561,3 +622,63 @@ def test_empty_result_shape_matches_flush(qdir):
     full = queue.flush(FakeClient([None]))
 
     assert set(empty) == set(full)
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_transition_write_failure_keeps_referenced_image(qdir, tmp_path, monkeypatch, retry):
+    image = _fake_image(tmp_path)
+    path = queue.enqueue({"author": "张"}, str(image), dead_reason="超限" if retry else "")
+    image.unlink()
+    before = path.read_bytes()
+
+    def disk_full(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(queue, "rewrite", disk_full)
+    if retry:
+        assert queue.retry_dead()["failed"] == 1
+    else:
+        with pytest.raises(OSError):
+            queue.to_dead(path, queue.load(path), "超限")
+    assert path.read_bytes() == before
+    assert Path(queue.load(path)["buffered_image"]).is_file()
+
+
+def test_legacy_queue_auto_adopts_unmarked_own_records(qdir, monkeypatch, tmp_path):
+    """无 server_url 标记的旧记录/本机模式记录：同员工直接认领自动补传；
+    其他员工的仍隔离。手动转移只留给"标了别的服务器"的积压。"""
+    from client.sidecar import queue_origins, settler
+    from client.sidecar.config_schema import ClientConfig
+
+    monkeypatch.setattr(settler, "app_data_dir", lambda: tmp_path)
+    cfg = ClientConfig(employee_name="张三", server_url="http://new")
+    path = queue.enqueue({"status": "failed"}, None, cfg=cfg)
+    old = queue.load(path)
+    del old["server_url"]
+    queue.rewrite(path, old)
+    other = queue.enqueue({"employee_name": "李四"}, None, cfg=cfg)
+    assert queue.scoped(queue.pending(), cfg) == [path]
+    assert queue_origins.origins(cfg) == []
+    assert not queue.belongs(queue.load(other), cfg)
+
+    # 标了旧服务器地址的积压仍需明确确认后转移
+    moved = queue.enqueue({"status": "failed"}, None,
+                          cfg=ClientConfig(employee_name="张三", server_url="http://old"))
+    assert queue_origins.origins(cfg) == [{"source": "http://old", "count": 1}]
+    action = dict(source="http://old", count=1, employee="张三", target="http://new", confirmed=True)
+    for changed in (dict(confirmed=False), dict(employee="李四"), dict(target="http://wrong"), dict(count=2)):
+        with pytest.raises(ValueError):
+            queue_origins.reassign(cfg, {**action, **changed})
+    assert queue_origins.reassign(cfg, action) == 1
+    assert set(queue.scoped(queue.pending(), cfg)) == {path, moved}
+
+
+def test_interrupted_old_transfer_recovers_image_by_item_id(qdir, tmp_path):
+    image = _fake_image(tmp_path)
+    path = queue.enqueue({"author": "张"}, str(image))
+    source = Path(queue.load(path)["buffered_image"])
+    image.unlink()
+    queue.DEAD_DIR.mkdir()
+    source.replace(queue.DEAD_DIR / source.name)
+    assert queue.flush(FakeClient([None]))["sent"] == 1
+    assert not list(queue.DEAD_DIR.iterdir())

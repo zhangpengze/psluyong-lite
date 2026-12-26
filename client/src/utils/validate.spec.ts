@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { isHttpUrl, isServerUrlConfigured, isWinAbsPath } from './validate'
 
 describe('isHttpUrl', () => {
@@ -23,6 +23,18 @@ describe('isHttpUrl', () => {
 })
 
 describe('isServerUrlConfigured', () => {
+  it('仅验收构建指定的本机地址可用', () => {
+    expect(isServerUrlConfigured('http://127.0.0.1:18821')).toBe(false)
+    vi.stubEnv('VITE_LOCAL_ACCEPTANCE_ORIGIN', 'http://127.0.0.1:18821')
+    try {
+      expect(isServerUrlConfigured('http://127.0.0.1:18821')).toBe(true)
+      expect(isServerUrlConfigured('http://127.0.0.1:8080')).toBe(false)
+      expect(isServerUrlConfigured('http://127.0.0.2:18821')).toBe(false)
+      expect(isServerUrlConfigured('http://localhost.:18821')).toBe(false)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
   it('真实局域网 / 公网地址算已配置', () => {
     expect(isServerUrlConfigured('http://192.168.1.10:8080')).toBe(true)
     expect(isServerUrlConfigured('https://erp.example.cn')).toBe(true)
@@ -43,7 +55,7 @@ describe('isServerUrlConfigured', () => {
 
 describe('isWinAbsPath', () => {
   it('盘符开头的完整路径通过', () => {
-    expect(isWinAbsPath('D:\\期刊录用')).toBe(true)
+    expect(isWinAbsPath('D:\\期刊投稿')).toBe(true)
     expect(isWinAbsPath('E:/psluyong-lite/templates')).toBe(true)
   })
 
@@ -53,7 +65,7 @@ describe('isWinAbsPath', () => {
   })
 
   it('相对路径 / 纯文字不通过', () => {
-    expect(isWinAbsPath('期刊录用')).toBe(false)
+    expect(isWinAbsPath('期刊投稿')).toBe(false)
     expect(isWinAbsPath('.\\output')).toBe(false)
   })
 })

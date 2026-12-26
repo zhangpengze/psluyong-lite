@@ -1,9 +1,6 @@
 """单进程检测：多副本要能被发现，且**绝不能**因为发现而阻止启动。
 
-这里的分寸是整件事的关键：本服务的"今天推过没有"是读—发—写三步无锁，
-两个进程会各推一遍日报，所以必须单进程（约束写在 docs/DEPLOY.md）。
-但代码只做检测——拿不到锁照样起、照常推，多推一条群消息远好过服务起不来。
-下面 test_多副本不许拦住调度器启动 就是钉这条的。
+多副本可能重复运行夜间维护，发现后只报警。
 """
 
 from __future__ import annotations
@@ -139,7 +136,7 @@ def test_多副本要写进警告日志(tmp_path, caplog):
     text = " ".join(r.getMessage() for r in caplog.records)
     assert "必须单进程运行" in text, "警告要说明后果和该看哪份文档"
     assert "docs/DEPLOY.md" in text
-    assert "各推一遍" in text, "要讲清到底坏在哪，否则会被当成噪音"
+    assert "重复执行夜间备份" in text, "要讲清到底坏在哪，否则会被当成噪音"
 
 
 def test_占用者未知也要给出结论(tmp_path):
@@ -237,8 +234,6 @@ class _StubScheduler:
 def test_多副本不许拦住调度器启动(tmp_path, monkeypatch):
     """整件事的分寸就在这一条：发现了多副本，也只是多一行日志。
 
-    改动一旦让"多副本 → 不启动/不推日报"，这里必须变红——
-    那等于把一次重复推送换成了彻底不推。
     """
     from server.app import config as config_mod
 
@@ -263,10 +258,14 @@ def test_多副本不许拦住调度器启动(tmp_path, monkeypatch):
         sched = created[0]
         assert sched.started is True
         assert set(sched.jobs) == {
+            "period_reports",
             "daily_report",
             "report_patrol",
             "nightly_maintenance",
             "retention_cleanup",
+            "annual_archive",
+            "annual_archive_catchup",
+            "diagnostics_retention",
         }
     finally:
         scheduler_mod.stop_scheduler()

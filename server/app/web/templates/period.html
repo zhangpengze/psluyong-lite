@@ -1,0 +1,32 @@
+<div class="rp-tools rp-screen">
+  <form method="get" class="report-date">
+    {% if kind!='custom' %}
+      {% set words = {'day':['今天','昨天'],'week':['本周','上周'],'month':['本月','上月']} %}
+      <a class="btn sm {{ 'ghost' if end!=today }}" href="{{ url(kind, today, live=1) }}">{{ words[kind][0] }}</a>
+      <a class="btn sm {{ 'ghost' if start!=last[0] }}" href="{{ url(kind, last[0]) }}">{{ words[kind][1] }}</a>
+    {% endif %}
+    {% if kind=='week' %}<label for="rp-date">日期所在周</label>{% endif %}
+    {% if kind=='month' %}
+      <input type="month" min="1900-01" aria-label="选择月份" name="month" value="{{ start.strftime('%Y-%m') }}" max="{{ today.strftime('%Y-%m') }}" required>
+    {% else %}
+      <input type="date" min="1900-01-01" id="rp-date" name="{{ 'day' if day else 'start' }}" aria-label="{{ '开始日期' if kind=='custom' else '选择日期' }}" value="{{ start }}" max="{{ today }}" required>
+    {% endif %}
+    {% if kind=='custom' %}至<input type="date" min="1900-01-01" name="end" aria-label="结束日期" value="{{ end }}" max="{{ today }}" required>{% endif %}
+    <button class="btn ghost">查看</button>
+    {% if kind=='custom' %}<span class="sub" id="rp-range-note" role="status">最多 366 天</span>{% endif %}
+  </form>
+  {% if report %}
+  <div class="rp-toggle">
+    <a href="{{ url(kind,start,live=1) }}" {{ 'aria-current=page' if live }}>实时版</a>
+    <a href="{{ url(kind,start,version=selected_id) }}" {{ 'aria-current=page' if not live }}>归档版</a>
+    {% if revisions|length>1 %}
+    <select id="rp-version" aria-label="查看历史版本">
+      {% if live %}<option value="">历史版本</option>{% endif %}
+      {% for rev in revisions %}
+      <option value="{{ url(kind,start,version=rev.id) }}" {{ 'selected' if not live and rev.id==selected_id }}>第 {{ loop.revindex }} 版 #{{ rev.id }} · {{ rev.updated|localtime('%m-%d %H:%M') }}</option>
+      {% endfor %}
+    </select>
+    {% endif %}
+  </div>
+  {% endif %}
+</div>

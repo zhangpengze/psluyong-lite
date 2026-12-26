@@ -7,12 +7,21 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import shutil
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
+
+
+def _file_digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def mirror_images(images_dir: Path, mirror_dir: Path) -> dict:
@@ -23,12 +32,16 @@ def mirror_images(images_dir: Path, mirror_dir: Path) -> dict:
       - 镜像只补新增/变化的文件，10 个员工一天几十张图，秒级完成；
       - 恢复时直接对着目录拷回去，不需要解包。
 
-    判定"需要复制"：目标不存在，或大小不同。不比对 mtime——拷贝工具会改 mtime，
-    比 mtime 会导致每天全量重拷一遍（WAL 那套经验的反面）。
+    判定"需要复制"：目标不存在，大小不同，或大小相同但内容哈希不同。不比对
+    mtime——拷贝工具会改 mtime；也不只信大小——图片可能被覆盖成同样大小却
+    不同的内容，单看大小会让坏副本永久被跳过。
     """
     if not images_dir.exists():
         raise FileNotFoundError(f"图片目录不存在: {images_dir}")
 
+    source, target = images_dir.resolve(), mirror_dir.resolve()
+    if target.is_relative_to(source) or source.is_relative_to(target):
+        raise RuntimeError("图片目录和镜像目录不能相同或互相嵌套")
     mirror_dir.mkdir(parents=True, exist_ok=True)
     copied = skipped = failed = 0
     copied_bytes = 0
@@ -41,7 +54,8 @@ def mirror_images(images_dir: Path, mirror_dir: Path) -> dict:
             src = Path(root) / name
             dst = target_dir / name
             try:
-                if dst.exists() and dst.stat().st_size == src.stat().st_size:
+                if (dst.exists() and dst.stat().st_size == src.stat().st_size
+                        and _file_digest(dst) == _file_digest(src)):
                     skipped += 1
                     continue
                 # 先写临时文件再替换：中途断电不会留下半张"看起来存在"的图

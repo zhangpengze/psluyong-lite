@@ -4,7 +4,7 @@
 
     `Dispatch("Photoshop.Application")` 在 PS 没运行时**不是立刻失败，而是静默把
     PS 拉起来**，冷启实测 15~40 秒。旧实现总共约 6 秒预算，于是员工装好软件后
-    第一次点「生成录用图」必然失败，还会入库一条 failed 并触发失败告警——在员工
+    第一次点「生成录用」必然失败，还会入库一条 failed 并触发失败告警——在员工
     看来就是"这软件是坏的"，第二次再点又好了。这是最难解释的一类故障。
 
 现在的做法：
@@ -131,13 +131,16 @@ def _tasklist_has_photoshop() -> bool | None:
             ["tasklist", "/NH", "/FI", "IMAGENAME eq Photoshop.exe"],
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=5,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except (OSError, subprocess.SubprocessError) as e:
         logger.debug("tasklist 查询失败，改用 COM 判断: %s", e)
         return None
-    return "photoshop" in (proc.stdout or "").lower()
+    if getattr(proc, "returncode", 0):
+        return None
+    return "photoshop.exe" in (proc.stdout or "").lower()
 
 
 def _com_object_active(win32com) -> bool:
@@ -158,9 +161,8 @@ def is_photoshop_running(win32com=None) -> bool:
     都问不出来时返回 False —— 宁可给它长一点的预算，也不要让第一次生成必然失败。
     """
     running = _tasklist_has_photoshop()
-    if running is not None:
-        return running
-    return _com_object_active(win32com)
+    # 不同桌面会话下 tasklist 可能成功返回空列表，先确认 COM 再决定是否启动。
+    return bool(running) or _com_object_active(win32com)
 
 
 def prelaunch(photoshop_exe: str | Path) -> bool:

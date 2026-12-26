@@ -16,16 +16,38 @@ import os
 import shutil
 import sqlite3
 import sys
+import tempfile
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-# 这两张表缺任何一张都说明备份不完整或库损坏，不能拿来恢复
-REQUIRED_TABLES = ("admin_users", "records")
+# 备份必须覆盖当前核心表；缺新功能表也可能“完整性通过、恢复后才炸”。
+REQUIRED_TABLES = (
+    "admin_users",
+    "journals",
+    "journal_aliases",
+    "partners",
+    "client_sync",
+    "records",
+    "partner_aliases",
+    "partner_profiles",
+    "overview_pins",
+    "audit_logs",
+    "daily_checks",
+    "report_revisions",
+    "generation_attempts",
+    "generation_events",
+    "generation_issues",
+    "generation_issue_daily",
+    "archive_runs",
+    "archive_items",
+    "ops_task_states",
+    "client_connect_info",
+)
 
 # 备份锁的平台后端：Windows 用 msvcrt，POSIX（NAS 上的 Docker/Linux）用 fcntl。
 # 缺任何一个平台分支，那个平台上的定时备份都会静默失败——NAS 部署踩过这个坑。
@@ -55,10 +77,18 @@ def _exclusive_lock(lock_path: Path, timeout_s: int = 30):
     重新抢锁而不是抢不到就放弃——备份不会因为上次持锁方被 kill 而静默停摆。
     """
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    fh = open(lock_path, "a+")
+    deadline = time.monotonic() + timeout_s
+    while True:
+        try:
+            fh = open(lock_path, "a+")
+            break
+        except PermissionError:
+            # Windows 并发 open 命中另一句柄锁住的字节时会偶发拒绝访问
+            if time.monotonic() >= deadline:
+                raise RuntimeError("数据库正在使用，请先停止服务或等待其他维护任务完成") from None
+            time.sleep(0.1)
     acquired = False
     try:
-        deadline = time.monotonic() + timeout_s
         while True:
             try:
                 if sys.platform == "win32":
@@ -69,7 +99,7 @@ def _exclusive_lock(lock_path: Path, timeout_s: int = 30):
                 break
             except OSError:
                 if time.monotonic() >= deadline:
-                    raise RuntimeError("另一个备份正在进行，请稍后再试") from None
+                    raise RuntimeError("数据库正在使用，请先停止服务或等待其他维护任务完成") from None
                 time.sleep(0.5)
         yield
     finally:
@@ -173,49 +203,80 @@ def list_backups(backup_dir: Path) -> list[Path]:
     return sorted(backup_dir.glob("*.db.gz"), reverse=True)
 
 
-def restore_backup(archive: Path, db_path: Path, rehearse: bool = False) -> Path:
-    """把备份恢复为当前库。彩排模式只校验，不写任何东西。"""
-    if not archive.exists():
-        raise FileNotFoundError(f"备份文件不存在: {archive}")
+def maintenance_lock(db_path: Path):
+    return _exclusive_lock(db_path.with_name(db_path.name + ".service.lock"), timeout_s=0)
 
-    workdir = archive.parent / ".restore-work"
-    workdir.mkdir(parents=True, exist_ok=True)
-    inflated = _inflate(archive, workdir / "restore.db")
-    try:
+
+def _snapshot_current(db_path: Path, target: Path) -> None:
+    had_data = bool(db_path.stat().st_size)
+    with closing(sqlite3.connect(db_path.as_uri() + "?mode=rw", uri=True, timeout=1)) as current:
+        mode = current.execute("PRAGMA journal_mode").fetchone()[0]
+        if mode == "wal" and current.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
+            raise RuntimeError("数据库仍有活动连接，请停服后重试")
+        if current.execute("PRAGMA journal_mode=DELETE").fetchone()[0] != "delete":
+            raise RuntimeError("无法独占数据库，已取消恢复")
+        current.execute("PRAGMA locking_mode=EXCLUSIVE")
+        current.execute("BEGIN EXCLUSIVE")
+        current.commit()
+        with closing(sqlite3.connect(target)) as snapshot:
+            current.backup(snapshot)
+    if had_data:
+        _check_db(target)
+    if any(Path(str(db_path) + suffix).exists() for suffix in ("-wal", "-shm", "-journal")):
+        raise RuntimeError("数据库仍有日志文件，未替换原库，请检查连接")
+
+
+def restore_backup(archive: Path, db_path: Path, rehearse: bool = False) -> Path:
+    """在目标卷校验归档，正式恢复与服务运行互斥。"""
+    if not archive.is_file():
+        raise FileNotFoundError(f"备份文件不存在: {archive}")
+    db_path = db_path.resolve()
+    if not db_path.is_file():
+        raise FileNotFoundError(f"目标数据库不存在: {db_path}")
+    with _exclusive_lock(db_path.with_name(db_path.name + ".restore.lock"), timeout_s=0), \
+            tempfile.TemporaryDirectory(dir=db_path.parent, prefix=".restore-") as directory:
+        work = Path(directory)
+        inflated = _inflate(archive, work / "restore.db")
         _check_db(inflated)
-        conn = sqlite3.connect(inflated)
-        try:
+        with closing(sqlite3.connect(inflated)) as conn:
             for table in REQUIRED_TABLES:
                 count = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
                 logger.info("  %s: %s 行", table, count)
-        finally:
-            conn.close()
-
+        staged = work / "checked.db"
+        staged.touch()
+        os.replace(inflated, staged)
         if rehearse:
-            logger.info("彩排通过：%s 可安全恢复（未改动现有数据库）", archive.name)
-            return inflated
+            logger.info("彩排通过：%s 已在目标卷校验（未替换现有数据库）", archive.name)
+            return db_path
+        with maintenance_lock(db_path):
+            pre = db_path.with_name(f"{db_path.name}.pre-restore-{uuid.uuid4().hex[:8]}")
+            snapshot = work / "current.db"
+            _snapshot_current(db_path, snapshot)
+            os.replace(snapshot, pre)
+            logger.info("当前库已留档 %s", pre.name)
+            shutil.copymode(db_path, staged)
+            os.replace(staged, db_path)
+            logger.info("恢复完成：%s -> %s", archive.name, db_path)
+            return db_path
 
-        if not db_path.exists():
-            raise FileNotFoundError(f"目标数据库不存在: {db_path}")
 
-        # 恢复前把当前库留档，恢复失败可手工退回
-        pre = db_path.with_name(f"{db_path.name}.pre-restore-{uuid.uuid4().hex[:8]}")
-        shutil.copy2(db_path, pre)
-        logger.info("当前库已留档 %s", pre.name)
+def rehearse_backup(archive: Path) -> dict[str, int]:
+    """在临时隔离目录真正执行一次恢复，返回各核心表行数。
 
-        # WAL/SHM 是旧库的残留页，留着会污染新库。
-        # 但它们存在往往意味着**服务此刻还在跑**：运行中直接替换库文件会让
-        # 现存连接指向旧 inode，可能丢数据。这里至少大声提醒运维先停服务。
-        for suffix in ("-wal", "-shm"):
-            side = Path(str(db_path) + suffix)
-            if side.exists():
-                logger.warning(
-                    "检测到 %s：服务可能仍在运行，恢复前请先停掉后端，否则可能丢数据",
-                    side.name,
-                )
-            side.unlink(missing_ok=True)
-        os.replace(inflated, db_path)
-        logger.info("恢复完成：%s -> %s", archive.name, db_path)
-        return db_path
-    finally:
-        shutil.rmtree(workdir, ignore_errors=True)
+    与 restore_backup(..., rehearse=True) 的区别：那个只在目标库旁做
+    解压与校验，不替换任何库；这里会新建空目标库并走完整恢复流程，
+    同时所有产物都留在临时目录，结束后自动清理。生产库不会被触碰。
+    """
+    if not archive.is_file():
+        raise FileNotFoundError(f"备份文件不存在: {archive}")
+    with tempfile.TemporaryDirectory(prefix="psluyong-backup-drill-") as directory:
+        target = Path(directory) / "app.db"
+        target.touch()
+        restore_backup(archive, target)
+        with closing(sqlite3.connect(target)) as conn:
+            _check_db(target)
+            counts = {
+                table: conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                for table in REQUIRED_TABLES
+            }
+    return counts

@@ -8,25 +8,34 @@
 ③ 忘了员工客户端要同步。
 
 用法：
-    python scripts/rotate_secrets.py                    # 轮换四项，先备份再写
+    python scripts/rotate_secrets.py                    # 轮换三项，先备份再写
     python scripts/rotate_secrets.py --keys SECRET_KEY  # 只换一项
     python scripts/rotate_secrets.py --dry-run          # 只看计划，不落盘
     python scripts/rotate_secrets.py --no-db            # 跳过数据库密码重置
     python scripts/rotate_secrets.py --yes --reveal     # 无人值守并把新值打到屏幕
+    python scripts/rotate_secrets.py --env-file /etc/psluyong/.env   # 指定 .env 位置
 
-容器内（NAS）：
-    docker compose exec server python scripts/rotate_secrets.py --yes --backup-dir /tmp/env-backups
-    # 或在宿主机改 .env 后：docker compose up -d && docker compose exec server flask reset-password ...
+容器内（NAS）：镜像里带着本脚本，但**镜像不含 .env**（env_file 只把变量注入进程，
+不挂文件），所以必须先在 compose 里把宿主 .env 挂进容器，否则默认的 /app/.env
+不存在，脚本会直接退 1。完整两条路径见 docs/DEPLOY.md 第七节，摘要：
+    # compose：volumes: - ./.env:/app/.env
+    docker compose up -d            # 让挂载生效（重建容器）
+    docker compose exec server python scripts/rotate_secrets.py --env-file /app/.env --dry-run
+    docker compose exec server python scripts/rotate_secrets.py --env-file /app/.env --yes --backup-dir /tmp/env-backups
+    docker compose up -d            # 重启，进程才会重新读 .env
 
 安全约定（脚本自己守）：
   - 备份目录**不允许**落在仓库工作区内，指到里面直接退出（防误提交复发）
   - 默认只打印掩码值，完整新值写进备份目录下的 ROTATED-*.txt
   - 原子写：先写同目录临时文件再 replace，中途失败不会留下半个 .env
+  - 例外：bind mount 的单文件不允许 rename（EBUSY），此时退化为原地写并告警——
+    这条是容器内轮换唯一可行路径，不能因为没有 rename 就整件事做不了
 """
 
 from __future__ import annotations
 
 import argparse
+import errno
 import os
 import secrets
 import sys
@@ -36,6 +45,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_ENV = ROOT / ".env"
+# 容器内 /app 不是 git 仓库，也没有仓库护栏的必要；ROOT 只用来 (a) 定位默认 .env、
+# (b) 导入 server.app、(c) 拦"备份目录落进仓库"。
 
 # 键 -> 生成时的字节数（ADMIN_PASSWORD 要人手输，短一点；其余给足熵）
 #
@@ -103,7 +114,13 @@ def mask(value: str) -> str:
 
 
 def write_atomic(path: Path, content: str) -> None:
-    """同目录临时文件 + replace，避免写到一半留下残缺 .env。"""
+    """同目录临时文件 + replace，避免写到一半留下残缺 .env。
+
+    bind mount 的单文件是例外：`os.replace` 落在挂载点上是 EBUSY（Docker 把宿主
+    单个文件挂进容器就属于这种），改名永远不可能成功。这时退化为原地写——
+    做不到原子，但总比"容器内根本换不了密钥"强；调用方已先备份过原文件：
+    真写到一半断电，从备份目录 recover 即可。
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     mode = path.stat().st_mode if path.exists() else None
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name, suffix=".tmp")
@@ -114,7 +131,21 @@ def write_atomic(path: Path, content: str) -> None:
             os.fsync(fh.fileno())
         if mode is not None:
             os.chmod(tmp, mode)
-        os.replace(tmp, path)
+        try:
+            os.replace(tmp, path)
+        except OSError as exc:
+            if exc.errno not in (errno.EBUSY, errno.EXDEV):
+                raise
+            # bind mount / 跨设备：只能用原地写。truncate 后写完再 fsync。
+            print(
+                f"[!] {path} 不允许 rename（{exc.strerror}，多半是 bind mount），"
+                "改为原地写；中途断电请从备份目录恢复",
+                file=sys.stderr,
+            )
+            with open(path, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(content)
+                fh.flush()
+                os.fsync(fh.fileno())
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
@@ -151,8 +182,47 @@ def check_backup_dir(raw: str | None) -> Path:
 
 def resolve_backup_dir(raw: str | None) -> Path:
     target = check_backup_dir(raw)
-    target.mkdir(parents=True, exist_ok=True)
+    try:
+        target.mkdir(mode=0o700, parents=True)
+    except FileExistsError:
+        if target.is_symlink() or not target.is_dir():
+            raise SystemExit("请使用独立的密钥备份目录")
+        if os.name == "posix":
+            info = target.stat()
+            if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+                raise SystemExit("密钥备份目录必须属于当前用户且其他用户不可写")
+    else:
+        if os.name == "nt":
+            _restrict_windows_access(target)
     return target
+
+
+def _restrict_windows_access(path: Path) -> None:
+    import ntsecuritycon
+    import win32api
+    import win32con
+    import win32security
+
+    token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
+    user, _ = win32security.GetTokenInformation(token, win32security.TokenUser)
+    acl = win32security.ACL()
+    flags = win32con.OBJECT_INHERIT_ACE | win32con.CONTAINER_INHERIT_ACE if path.is_dir() else 0
+    acl.AddAccessAllowedAceEx(win32security.ACL_REVISION, flags, ntsecuritycon.FILE_ALL_ACCESS, user)
+    win32security.SetNamedSecurityInfo(
+        str(path), win32security.SE_FILE_OBJECT,
+        win32security.DACL_SECURITY_INFORMATION | win32security.PROTECTED_DACL_SECURITY_INFORMATION,
+        None, None, acl, None,
+    )
+
+
+def _write_private(path: Path, text: str) -> None:
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
+        if os.name == "nt":
+            _restrict_windows_access(path)
+        stream.write(text)
+        stream.flush()
+        os.fsync(stream.fileno())
 
 
 # ---------- 副作用：数据库里的管理员密码 ----------
@@ -196,7 +266,8 @@ def _parse_keys(raw: str | None) -> list[str]:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="轮换 .env 密钥并打印连带动作清单")
-    ap.add_argument("--env-file", default=str(DEFAULT_ENV), help="默认 <repo>/.env")
+    ap.add_argument("--env-file", default=str(DEFAULT_ENV),
+                    help="要改写的 .env 路径，默认 <repo>/.env；容器内请显式给 /app/.env")
     ap.add_argument("--keys", default=None, help="逗号分隔，默认全部三项")
     ap.add_argument("--backup-dir", default=None, help="默认 $PSLUYONG_ENV_BACKUP_DIR 或系统临时目录")
     ap.add_argument("--username", default=None, help="管理员用户名，默认取 ADMIN_USERNAME 或 admin")
@@ -209,6 +280,18 @@ def main(argv: list[str] | None = None) -> int:
     env_file = Path(args.env_file).expanduser()
     if not env_file.exists():
         print(f"[!] 找不到 {env_file}", file=sys.stderr)
+        # 容器内最常见的两种原因：没挂 .env（env_file 只注入变量不挂文件）、
+        # 或者脚本被放在没有 .env 的目录里跑。直接把下一步给出来，别让人猜。
+        print(
+            "    如果是容器内（docker compose exec）：镜像里没有 .env，需要先在"
+            "compose 的 volumes 里加 `- ./.env:/app/.env` 并重建容器，"
+            "再执行 --env-file /app/.env（详见 docs/DEPLOY.md 第七节）。",
+            file=sys.stderr,
+        )
+        print(
+            f"    宿主机直跑：用 --env-file 指到真实位置，例如 --env-file {DEFAULT_ENV}",
+            file=sys.stderr,
+        )
         return 1
 
     keys = _parse_keys(args.keys)
@@ -244,19 +327,17 @@ def main(argv: list[str] | None = None) -> int:
             return 1
 
     backup_dir = resolve_backup_dir(args.backup_dir)
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(6)
     backup_env = backup_dir / f"env-backup-{stamp}"
-    backup_env.write_text(text, encoding="utf-8")
+    _write_private(backup_env, text)
     print(f"原文件已备份：{backup_env}")
 
     new_text, new_values, _ = rotate_text(text, present)
+    record = backup_dir / f"ROTATED-{stamp}.txt"
+    _write_private(record, "\n".join(f"{key}={value}" for key, value in new_values.items()) + "\n")
     write_atomic(env_file, new_text)
     print(f"已写回 {env_file}（{len(new_values)} 项）")
 
-    record = backup_dir / f"ROTATED-{stamp}.txt"
-    record.write_text(
-        "\n".join(f"{k}={v}" for k, v in new_values.items()) + "\n", encoding="utf-8"
-    )
     print(f"新值已留档：{record}")
 
     print("\n新值（掩码）：")

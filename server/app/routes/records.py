@@ -1,28 +1,23 @@
-"""录用记录（= 工作日志）接口
-
-路由层职责只有三步：取参数并校验 → 调 service → 组装响应。
-查询构建、判重、事务编排（含失败回填）、筛选 facet 全部下沉在
-server/app/services/（records_service / records_read / records_lifecycle），
-本文件不直接碰数据库。
-"""
+"""录用记录接口。筛选、判重与事务编排由 records_service 负责。"""
 
 from __future__ import annotations
 
 import json
 import logging
-from datetime import timedelta
+from datetime import date, datetime, timedelta, timezone
+from urllib.parse import quote
 
-from flask import Blueprint, Response, jsonify, request, send_file
+from flask import Blueprint, Response, jsonify, request
 
 from ..audit import log_action
 from ..auth import admin_required, api_key_required, api_or_session, csrf_protect, current_user
-from ..models import STATUS_FAILED, STATUS_SUCCESS
+from ..models import STATUS_SUCCESS, Record
+from ..services.attempts import event_history, parse_attempt, parse_job_key
 from ..services import records_lifecycle, records_read, records_service
-from .. import storage
-from ..storage import ImageValidationError, resolve_image_path
+from ..storage import ImageValidationError
 from ..timeutil import business_today
 from ..upload_guard import upload_guard
-from . import records_csv
+from . import record_image, records_csv
 
 bp = Blueprint("records", __name__, url_prefix="/api/v1/records")
 logger = logging.getLogger(__name__)
@@ -30,6 +25,9 @@ logger = logging.getLogger(__name__)
 MAX_AUTHOR = 200
 MAX_TITLE = 200
 MAX_PARTNER = 100
+MAX_JOURNAL = 200
+MAX_TEMPLATE = 200
+MAX_EMPLOYEE = 100
 
 # 导出上限：内网小团队够用；真触顶时行数会说话，不至于把内存吃穿
 EXPORT_MAX_ROWS = 20000
@@ -44,7 +42,15 @@ def _read_filters() -> dict:
     return {
         "employee": request.args.get("employee", ""),
         "partner": request.args.get("partner", ""),
+        "unassigned": request.args.get("unassigned") == "1",
+        "journal_name": request.args.get("journal_name", ""),
         "template_id": request.args.get("template_id", ""),
+        "journal_time": request.args.get("journal_time", ""),
+        "overview_q": request.args.get("overview_q", ""),
+        "missing_template": request.args.get("missing_template") == "1",
+        "failure_group": request.args.get("failure_group", ""),
+        "recovered": request.args.get("recovered") == "1",
+        "record_id": request.args.get("record_id", type=int),
         "status": request.args.get("status", ""),
         "keyword": request.args.get("q", ""),
     }
@@ -61,30 +67,78 @@ def create_record():
     """
     form = request.form
 
-    employee_name = _clean(form.get("employee_name"), 100)
-    author = _clean(form.get("author"), MAX_AUTHOR)
-    title = _clean(form.get("title"), MAX_TITLE)
+    def raw_text(name: str) -> str:
+        value = form.get(name, "")
+        return value.strip() if isinstance(value, str) else ""
+
+    def bounded(name: str, label: str, limit: int, *, preserve: bool = True):
+        value = raw_text(name)
+        if len(value) > limit:
+            message = f"{label}不能超过 {limit} 字"
+            logger.warning("投稿参数超长 field=%s got=%s limit=%s", name, len(value), limit)
+            return None, (jsonify(ok=False, error=message, preserve=preserve), 400)
+        return value, None
+
+    employee_name, error = bounded("employee_name", "员工姓名", MAX_EMPLOYEE)
+    if error:
+        return error
+    author, error = bounded("author", "作者", MAX_AUTHOR)
+    if error:
+        return error
+    title, error = bounded("title", "标题", MAX_TITLE)
+    if error:
+        return error
     if not employee_name:
         return jsonify({"ok": False, "error": "缺少 employee_name"}), 400
     if not author or not title:
         return jsonify({"ok": False, "error": "作者和标题不能为空"}), 400
+    # 旧版在这里静默截断到 200 字。截断会同时改变稿件文字和去重身份，
+    # 员工毫不知情地把删节稿入库；超长应明确拒绝并由客户端保留原文。
 
     # 业务日期只认服务端时区（BUSINESS_TIMEZONE），不认客户端时钟
     today = business_today()
-    work_date = records_service.parse_date(form.get("work_date"), today)
-    # 客户端时钟错乱 / 手工调用会把 2099 年的记录塞进统计，让"今日录用"
+    raw_day = form.get("work_date", "").strip()
+    try:
+        work_date = date.fromisoformat(raw_day) if raw_day else today
+    except ValueError:
+        return jsonify(ok=False, error="工作日期无效，请使用 YYYY-MM-DD", preserve=True), 400
+    if raw_day and work_date.isoformat() != raw_day:
+        return jsonify(ok=False, error="工作日期格式应为 YYYY-MM-DD", preserve=True), 400
+    partner_name, error = bounded("partner_name", "合作代理名称", MAX_PARTNER)
+    if error:
+        return error
+    # 客户端时钟错乱 / 手工调用会把 2099 年的记录塞进统计，让"今日投稿"
     # 之类的口径永久失真。留 +1 天给跨时区的凌晨提交，往回留一年。
     if work_date > today + timedelta(days=1) or work_date < today - timedelta(days=365):
-        return jsonify({"ok": False, "error": "工作日期超出允许范围（近一年内）"}), 400
+        return jsonify(ok=False, error="工作日期超出允许范围（近一年内）", preserve=True), 400
     status = form.get("status", STATUS_SUCCESS)
-    if status not in (STATUS_SUCCESS, STATUS_FAILED):
-        status = STATUS_SUCCESS
+    if form.get("require_image") == "1" and not request.files.get("image"):
+        return jsonify(ok=False, error="成品图片缺失，记录未保存", preserve=True), 400
+    # 新客户端把非成功尝试提交到 /api/v1/generation-events；投稿接口只收
+    # 可验证的成品。保留这个拒绝响应，防止旧版客户端继续制造失败业务记录。
+    if status != STATUS_SUCCESS:
+        return jsonify(
+            ok=False, error="投稿接口只接收成功成果；生成异常请上报到诊断接口",
+            code="VALIDATION.RECORD_STATUS_UNSUPPORTED", preserve=False,
+        ), 422
 
-    # 模板名由客户端直接给（模板归员工本机管，服务端没有模板表可查）
-    template_id = _clean(form.get("template_id"), 255) or None
-    template_name = _clean(form.get("template_name"), 200)
+    # template_name 是客户端 PSD 名，在页面和统计中叫“期刊时间”；
+    # journal_name 是所属期刊。两者属于独立维度，不能用 PSD 名替所属期刊。
+    template_id_raw = form.get("template_id", "")
+    template_id = template_id_raw.strip() if isinstance(template_id_raw, str) else ""
+    if len(template_id) > 255:
+        return jsonify(ok=False, error="模板标识不能超过 255 字", preserve=True), 400
+    template_id = template_id or None
+    template_name, error = bounded("template_name", "期刊时间", MAX_TEMPLATE)
+    if error:
+        return error
+    journal_name, error = bounded("journal_name", "所属期刊", MAX_JOURNAL)
+    if error:
+        return error
     if not template_name:
-        return jsonify({"ok": False, "error": "缺少模板名称"}), 400
+        return jsonify({"ok": False, "error": "缺少期刊时间"}), 400
+    if not journal_name:
+        return jsonify({"ok": False, "error": "缺少所属期刊"}), 400
 
     warnings_raw = form.get("warnings", "")
     try:
@@ -93,19 +147,42 @@ def create_record():
         parsed_warnings = []
     if not isinstance(parsed_warnings, list):
         parsed_warnings = []
+    parsed_warnings = [item[:500] for item in parsed_warnings if isinstance(item, str)][:50]
 
     try:
-        processing_ms = int(form.get("processing_ms") or 0)
+        processing_ms = max(0, int(form.get("processing_ms") or 0))
+        if processing_ms > 2_147_483_647:
+            processing_ms = 0
     except ValueError:
         processing_ms = 0
 
+    generated_at = None
+    stamp = form.get("generated_at", "").strip()
+    if stamp:
+        try:
+            parsed = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                raise ValueError
+            generated_at = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+            if not 1900 <= generated_at.year < 9999:
+                raise ValueError
+        except (ValueError, OverflowError):
+            return jsonify(ok=False, error="生成时间须包含有效时区", preserve=True), 400
+    try:
+        attempt = parse_attempt(form)
+        job_key = parse_job_key(form)
+    except ValueError as exc:
+        return jsonify(ok=False, error=str(exc), preserve=True), 400
     try:
         record = records_service.create_record(
+            attempt=attempt,
+            generated_at=generated_at,
             work_date=work_date,
             employee_name=employee_name,
             template_id=template_id,
             template_name=template_name,
-            partner_name=_clean(form.get("partner_name"), MAX_PARTNER),
+            journal_name=journal_name,
+            partner_name=partner_name,
             author=author,
             title=title,
             status=status,
@@ -115,14 +192,27 @@ def create_record():
             processing_ms=processing_ms,
             warnings=parsed_warnings,
             upload=request.files.get("image"),
+            job_key=job_key,
         )
     except records_service.DuplicateRecord as e:
-        return (
-            jsonify({"ok": False, "error": str(e), "duplicate": True, "data": e.record.to_dict()}),
-            409,
-        )
+        # 同一任务是可确认的幂等重放；普通重复投稿保留原提示。两条都继续
+        # 使用既有 409 契约，但必须带回原记录，客户端才能补写正确编号。
+        response = {
+                "ok": False,
+                "error": str(e),
+                "duplicate": True,
+                "same_attempt": bool(getattr(e, "same_attempt", False)),
+                "data": e.record.to_dict(),
+        }
+        if e.record.is_deleted:
+            response["deleted"] = True
+        return jsonify(response), 409
     except records_service.ConcurrentDuplicate as e:
-        return jsonify({"ok": False, "error": str(e), "duplicate": True}), 409
+        payload = {"ok": False, "error": str(e), "duplicate": True}
+        if getattr(e, "same_attempt", None) is False:
+            payload["code"] = "RECORD.IDEMPOTENCY_CONFLICT"
+            payload["same_attempt"] = e.same_attempt
+        return jsonify(payload), 409
     except ImageValidationError as e:
         # 400 而不是 500：这是客户端送错了东西，重试也不会成功。
         # 带上 retryable=False 是为了让客户端不要把它当成"可重试的网络错误"
@@ -135,8 +225,11 @@ def create_record():
 @bp.get("")
 @api_or_session
 def list_records():
-    """记录列表：日期区间 + 员工/合作伙伴/模板/状态筛选 + 关键词 + 分页"""
-    start, end = records_service.resolve_range(request.args.get("start"), request.args.get("end"))
+    """记录列表：日期区间 + 员工/合作代理/模板/状态筛选 + 关键词 + 分页"""
+    try:
+        start, end = records_service.resolve_range_strict(request.args.get("start"), request.args.get("end"))
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
     query, _params = records_service.build_filtered_query(start, end, **_read_filters())
 
     try:
@@ -146,11 +239,22 @@ def list_records():
         page, size = 1, 20
 
     rows, total, page, pages = records_read.paginate(query, page, size)
+    extra = {}
+    if page == 1 and request.args.get("facets") == "1" and _params.get("employee"):
+        scope, _ = records_service.build_filtered_query(start, end, employee=_params["employee"])
+        extra["facets"] = records_service.facet_values(
+            "partners", "journals", "templates", scope=scope
+        )
+        today = business_today()
+        extra["today"] = today.isoformat()
+        extra["today_count"] = total if start == end == today else query.filter(Record.work_date == today).count()
     return jsonify(
         {
             "ok": True,
             "items": [r.to_dict() for r in rows],
+            **extra,
             "total": total,
+            "export_limit": EXPORT_MAX_ROWS,
             "page": page,
             "size": size,
             "pages": pages,
@@ -162,7 +266,10 @@ def list_records():
 @api_or_session
 def export_records():
     """按当前筛选条件导出 CSV（UTF-8 BOM，Excel 直接双击打开不乱码）"""
-    start, end = records_service.resolve_range(request.args.get("start"), request.args.get("end"))
+    try:
+        start, end = records_service.resolve_range_strict(request.args.get("start"), request.args.get("end"))
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
     # 截断上限是路由模块的全局量（测试会 monkeypatch EXPORT_MAX_ROWS），必须在此读取
     rows, total, params = records_read.list_for_export(
         start, end, limit=EXPORT_MAX_ROWS, **_read_filters()
@@ -185,18 +292,16 @@ def export_records():
         current_user().username if current_user() else "api_key",
         {k: v for k, v in params.items() if k not in ("start", "end")} or "无",
     )
+    filters_text = records_csv.export_filters_text(params)
     log_action(
         "export_csv",
-        detail=f"{len(rows)} 行 · {params['start']}~{params['end']}"
-        + (f" · 共 {total} 行被截断" if truncated else "")
-        + (
-            " · "
-            + " ".join(f"{k}={v}" for k, v in params.items() if k not in ("start", "end"))
-            if len(params) > 2
-            else ""
-        ),
+        detail=f"匹配 {total} 条，已导出 {len(rows)} 条 · {params['start']}~{params['end']}"
+        + (f" · 未导出 {total - len(rows)} 条" if truncated else "")
+        + (f" · {filters_text}" if filters_text else ""),
     )
-    headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
+    suffix = "_已筛选" if filters_text else ""
+    name = f"录用记录明细_{start:%Y%m%d}_{end:%Y%m%d}{suffix}.csv"
+    headers = {"Content-Disposition": f"""attachment; filename="{filename}"; filename*=UTF-8''{quote(name)}"""}
     if truncated:
         # 说明已写进 CSV 末尾；这个头留给程序调用方判断
         headers["X-Export-Truncated"] = "1"
@@ -217,46 +322,15 @@ def get_record(record_id: int):
     record = records_read.get_record(record_id)
     if not record:
         return jsonify({"ok": False, "error": "记录不存在"}), 404
-    return jsonify({"ok": True, "data": record.to_dict(with_warnings=True)})
+    data = record.to_dict(with_warnings=True)
+    data["attempts"] = event_history(record.id)
+    return jsonify(ok=True, data=data)
 
 
 @bp.get("/<int:record_id>/image")
 @api_or_session
 def get_record_image(record_id: int):
-    # 软删除记录的文件刻意保留，回收站要能预览缩略图与原图
-    record = records_read.get_record(record_id)
-    if not record:
-        return jsonify({"ok": False, "error": "记录不存在"}), 404
-    want_thumb = request.args.get("thumb") == "1"
-    stored = record.thumb_path if want_thumb and record.thumb_path else record.image_path
-    if not stored:
-        return jsonify({"ok": False, "error": "该记录没有图片"}), 404
-
-    # 库里可能存着别的机器上的绝对路径（换机迁移），统一解析到当前 IMAGES_DIR
-    file_path = resolve_image_path(stored)
-    if file_path is None or not file_path.exists():
-        logger.warning("图片文件缺失: record=%s stored=%s resolved=%s", record_id, stored, file_path)
-        return jsonify({"ok": False, "error": "图片文件已丢失"}), 404
-
-    # TIFF 原图浏览器不能解码：?preview=1 返回 JPEG；不带 preview 仍是原始归档文件。
-    if request.args.get("preview") == "1" and not storage.is_browser_native_image(file_path):
-        from io import BytesIO
-
-        try:
-            preview = storage.image_preview_bytes(file_path)
-        except Exception as e:  # noqa: BLE001 - 坏图/不支持的编码不能把详情页打成 500
-            logger.warning("生成图片预览失败: record=%s path=%s err=%s", record_id, file_path, e)
-            return jsonify({"ok": False, "error": "图片预览生成失败，可下载原图查看"}), 422
-        resp = send_file(BytesIO(preview), mimetype="image/jpeg", conditional=True)
-    else:
-        resp = send_file(file_path, conditional=True)
-    # 缩略图内容按 record id 永恒不变，让浏览器直接吃缓存：翻页/刷新时
-    # 少发 20 个条件请求，列表体感立刻不同。private 是防止中间代理
-    # 把内网成品图缓存给没登录的人。
-    resp.headers["Cache-Control"] = (
-        "private, max-age=604800, immutable" if want_thumb else "private, max-age=60"
-    )
-    return resp
+    return record_image.get_record_image(record_id)
 
 
 @bp.delete("/<int:record_id>")

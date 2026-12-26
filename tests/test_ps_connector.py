@@ -18,6 +18,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from core.ps_text import match_text, replace_text
+
 # pywin32 由 requirements 用 sys_platform 标记只在 Windows 安装；本文件的用例全部
 # 围绕 com_error 对象构造与 COM 替身注入，非 Windows 平台整体跳过——否则 Linux CI
 # 会在收集期 ImportError（pytest 退出码 2，整个 job 直接红）。
@@ -79,6 +81,23 @@ def test_ensure_com_available_passes_with_com():
     assert ensure_com_available() is None  # 本机 COM 可用时静默通过
 
 
+def test_com_cache_permission_failure_does_not_break_sidecar():
+    script = textwrap.dedent("""
+        import builtins
+        original = builtins.__import__
+        def restricted(name, *args, **kwargs):
+            if name == "win32com.client":
+                raise PermissionError("gen_py")
+            return original(name, *args, **kwargs)
+        builtins.__import__ = restricted
+        from client.sidecar.server import create_sidecar
+        data = create_sidecar().test_client().get('/status').get_json()
+        assert data['ok'] and not data['com_available']
+        assert '临时目录' in data['com_error']
+    """)
+    subprocess.run([sys.executable, "-c", script], cwd=REPO_ROOT, check=True, timeout=30)
+
+
 def test_import_without_pywin32_does_not_crash_and_degrades():
     """非 Windows / 没装 pywin32：core.ps_connector 必须能 import，
     COM_AVAILABLE=False，connect 给出带安装指引的快速失败。
@@ -132,9 +151,9 @@ def warm_ps(monkeypatch):
     monkeypatch.setattr(m.ps_retry, "prelaunch", lambda *_a, **_kw: True)
 
 
-def test_connect_success_initializes_com_and_marks_visible(monkeypatch, no_sleep, warm_ps):
+def test_connect_success_initializes_com_and_hides_window(monkeypatch, no_sleep, warm_ps):
     coinit: list[int] = []
-    app = FakeApp(visible=False)
+    app = FakeApp(visible=True)
     monkeypatch.setattr(m, "pythoncom", SimpleNamespace(CoInitialize=lambda: coinit.append(1)))
     monkeypatch.setattr(m, "win32com", _fake_win32com(lambda progid: app))
 
@@ -143,7 +162,7 @@ def test_connect_success_initializes_com_and_marks_visible(monkeypatch, no_sleep
 
     assert conn.app is app
     assert coinit == [1], "未初始化 COM 的线程必须先 CoInitialize，否则 Dispatch 必炸"
-    assert app.Visible is True, "后台拉起的 PS 必须置为可见，否则员工看不到卡在哪"
+    assert app.Visible is False, "员工出图不该看到 PS 窗口：连接后必须隐藏运行"
 
 
 def test_connect_coinitialize_failure_is_swallowed(monkeypatch, no_sleep, warm_ps):
@@ -172,6 +191,90 @@ def test_connect_visible_read_error_does_not_block(monkeypatch, no_sleep, warm_p
     conn = PSConnector()
     conn.connect("")
     assert conn.app is app
+
+
+def test_connect_hides_window_via_jsx_when_com_visible_broken(monkeypatch, no_sleep, warm_ps):
+    """真机 PS 2024：COM Visible 属性读写报内部错误，JSX app.visible=false 有效。
+    COM 失败必须走 DoJavaScript 兜底，否则员工看到 PS 窗口弹出/任务栏闪烁。"""
+    scripts: list[str] = []
+
+    class AppComVisibleBroken:
+        @property
+        def Visible(self):
+            raise _com_error(-2147352567, "内部错误")
+
+        @Visible.setter
+        def Visible(self, value):
+            raise _com_error(-2147352567, "内部错误")
+
+        def DoJavaScript(self, code):
+            scripts.append(code)
+            return "false"
+
+    app = AppComVisibleBroken()
+    monkeypatch.setattr(PSConnector, "_window_visible", staticmethod(lambda app: False))
+    monkeypatch.setattr(m, "pythoncom", SimpleNamespace(CoInitialize=lambda: None))
+    monkeypatch.setattr(m, "win32com", _fake_win32com(lambda progid: app))
+
+    conn = PSConnector()
+    conn.connect("")
+    assert conn.app is app
+    assert scripts == ["app.visible = false;"]
+
+
+def test_connect_hide_failure_does_not_block(monkeypatch, no_sleep, warm_ps):
+    """COM 和 JSX 都隐藏不了：只是体验问题，绝不能让员工生不出图"""
+
+    class AppAllBroken:
+        @property
+        def Visible(self):
+            raise _com_error(-2147352567, "内部错误")
+
+        @Visible.setter
+        def Visible(self, value):
+            raise _com_error(-2147352567, "内部错误")
+
+        def DoJavaScript(self, code):
+            raise _com_error(-2147352567, "内部错误")
+
+    app = AppAllBroken()
+    monkeypatch.setattr(PSConnector, "_window_visible", staticmethod(lambda app: False))
+    monkeypatch.setattr(m, "pythoncom", SimpleNamespace(CoInitialize=lambda: None))
+    monkeypatch.setattr(m, "win32com", _fake_win32com(lambda progid: app))
+
+    conn = PSConnector()
+    conn.connect("")
+    assert conn.app is app
+
+
+def test_connect_hides_window_via_win32_when_com_and_jsx_are_noop(monkeypatch, no_sleep, warm_ps):
+    """真机精简版 PS：COM Visible 报错、JSX visible 是空实现（窗口还在）。
+    必须实证窗口可见性并用 Win32 ShowWindow 兜底，否则任务栏一直闪烁。"""
+    hidden: list = []
+
+    class AppJsxNoop:
+        @property
+        def Visible(self):
+            raise _com_error(-2147352567, "内部错误")
+
+        @Visible.setter
+        def Visible(self, value):
+            raise _com_error(-2147352567, "内部错误")
+
+        def DoJavaScript(self, code):
+            return "false"
+
+    app = AppJsxNoop()
+    monkeypatch.setattr(PSConnector, "_window_visible", staticmethod(lambda app: True))
+    monkeypatch.setattr(
+        PSConnector, "_hide_window_win32", staticmethod(lambda app: hidden.append(app) or True)
+    )
+    monkeypatch.setattr(m, "pythoncom", SimpleNamespace(CoInitialize=lambda: None))
+    monkeypatch.setattr(m, "win32com", _fake_win32com(lambda progid: app))
+
+    conn = PSConnector()
+    conn.connect("")
+    assert hidden == [app], "COM/JSX 都隐藏不了时必须走 Win32 兜底"
 
 
 # ---------- 冷启动预算：这一节的每一条都对应"第一次点生成必然失败" ----------
@@ -208,6 +311,55 @@ def test_connect_does_not_prelaunch_when_already_running(monkeypatch, no_sleep):
     assert launched == [], "已经在跑就别再拉一个进程"
 
 
+def test_connect_uses_pinned_versioned_progid(monkeypatch, no_sleep, warm_ps):
+    """钉住版本后 Dispatch 必须用版本专属 ProgID：版本无关注册可能指向另一版。"""
+    used: list[str] = []
+    monkeypatch.setattr(m, "pythoncom", SimpleNamespace(CoInitialize=lambda: None))
+    monkeypatch.setattr(m, "win32com", _fake_win32com(lambda progid: used.append(progid) or FakeApp()))
+
+    PSConnector().connect("", progid="Photoshop.Application.60")
+    assert used == ["Photoshop.Application.60"]
+
+
+def test_connect_without_pin_keeps_version_independent_progid(monkeypatch, no_sleep, warm_ps):
+    used: list[str] = []
+    monkeypatch.setattr(m, "pythoncom", SimpleNamespace(CoInitialize=lambda: None))
+    monkeypatch.setattr(m, "win32com", _fake_win32com(lambda progid: used.append(progid) or FakeApp()))
+
+    PSConnector().connect("")
+    assert used == ["Photoshop.Application"], "没钉版本的老机器行为必须不变"
+
+
+def test_pinned_progid_not_registered_fails_with_actionable_message(monkeypatch, no_sleep, warm_ps):
+    """钉住的版本没有 COM 注册：快速失败并指路设置页，绝不静默连另一版。"""
+    used: list[str] = []
+
+    def dispatch(progid):
+        used.append(progid)
+        raise _com_error(-2147221164)  # REGDB_E_CLASSNOTREG
+
+    monkeypatch.setattr(m, "pythoncom", SimpleNamespace(CoInitialize=lambda: None))
+    monkeypatch.setattr(m, "win32com", _fake_win32com(dispatch))
+
+    with pytest.raises(RuntimeError) as ei:
+        PSConnector().connect("", progid="Photoshop.Application.60")
+    assert used == ["Photoshop.Application.60"], "不能回落到版本无关 ProgID 连另一版"
+    assert "设置" in str(ei.value) and "Photoshop.Application.60" in str(ei.value)
+
+
+def test_pinned_progid_timeout_message_mentions_pin(monkeypatch, no_sleep, warm_ps):
+    monkeypatch.setattr(m.ps_retry, "MAX_ATTEMPTS", 2)
+    monkeypatch.setattr(m, "pythoncom", SimpleNamespace(CoInitialize=lambda: None))
+    monkeypatch.setattr(
+        m, "win32com",
+        _fake_win32com(lambda progid: (_ for _ in ()).throw(_com_error(-2146959355))),
+    )
+
+    with pytest.raises(RuntimeError) as ei:
+        PSConnector().connect("", progid="Photoshop.Application.180")
+    assert "Photoshop.Application.180" in str(ei.value)
+
+
 def test_connect_keeps_retrying_startup_error_until_budget(monkeypatch, no_sleep, warm_ps):
     """可重试错误不再只有 3 次机会：按截止时刻退避，直到预算用尽。"""
     attempts: list[int] = []
@@ -229,7 +381,7 @@ def test_connect_keeps_retrying_startup_error_until_budget(monkeypatch, no_sleep
     assert no_sleep[0] == pytest.approx(0.5)
     assert no_sleep[-1] == pytest.approx(m.ps_retry._MAX_DELAY_S)
     assert all(d <= m.ps_retry._MAX_DELAY_S for d in no_sleep)
-    assert "管理员身份" in str(ei.value), "最终报错必须给员工可执行的下一步"
+    assert "相同权限" in str(ei.value), "最终报错必须给员工可执行的下一步"
 
 
 def test_cold_start_failure_tells_employee_to_wait_for_ps(monkeypatch, no_sleep):
@@ -362,7 +514,7 @@ def test_set_display_dialogs_swallows_com_error():
     class BadDialogApp:
         @property
         def DisplayDialogs(self):
-            raise AssertionError("should not be read")
+            raise _com_error(-2147352567, "denied")
 
         @DisplayDialogs.setter
         def DisplayDialogs(self, value):
@@ -370,6 +522,17 @@ def test_set_display_dialogs_swallows_com_error():
 
     conn.app = BadDialogApp()
     conn.set_display_dialogs(3)  # COM 抑制策略：设置失败不阻断任务
+
+
+def test_disconnect_restores_original_dialogs_after_multiple_changes():
+    conn = PSConnector()
+    conn.app = app = FakeApp()
+    app.DisplayDialogs = 2
+    conn.set_display_dialogs(3)
+    conn.set_display_dialogs(1)
+    assert app.DisplayDialogs == 1
+    conn.disconnect()
+    assert app.DisplayDialogs == 2
 
 
 def test_close_document_closes_without_saving():
@@ -411,6 +574,41 @@ def test_replace_text_modes():
     assert conn._replace_text("原标题", "原标题", "新标题", False, "精确") == "新标题"
     assert conn._replace_text("a-x b-x", "x", "Y", False, "包含") == "a-Y b-Y"
     assert conn._replace_text("稿号 9", r"\d+", "8", True, "包含") == "稿号 8"
+
+
+def test_newline_normalization_also_applies_when_replacing():
+    """复现“匹配先归一化、替换没归一化”导致判定命中却没替换的问题。"""
+    assert match_text("第一行\r第二行", "第一行\n第二行", False, "包含")
+    assert replace_text("第一行\r第二行", "第一行\n第二行", "新内容", False, "包含") == "新内容"
+
+
+def test_replace_preserves_original_cr_linebreaks():
+    """只换占位文字，不动分行：PS 手动换行是 \\r，整段写回 \\n 会被
+    PS 当成新的段落回车重排全文——这正是「打开模板排版变了」的根因。"""
+    source = "姓名同志：\r您撰写的《草莓种植》\r经专家评定，予以录用。"
+    result = replace_text(source, "姓名", "李测试", False, "包含")
+    result = replace_text(result, "草莓种植", "大棚温湿度调控", False, "包含")
+    assert result == "李测试同志：\r您撰写的《大棚温湿度调控》\r经专家评定，予以录用。"
+    assert "\n" not in result, "原有 \\r 换行绝不能被改写成 \\n"
+
+
+def test_replace_preserves_mixed_linebreaks_in_order():
+    source = "甲\r乙\r\n丙\n丁"
+    result = replace_text(source, "乙", "新乙", False, "包含")
+    assert result == "甲\r新乙\r\n丙\n丁"
+
+
+def test_replace_exact_multiline_preserves_cr():
+    assert replace_text("旧一\r旧二", "旧一\n旧二", "新一\n新二", False, "精确") == "新一\r新二"
+
+
+def test_replace_regex_preserves_cr():
+    assert replace_text("编号\rA-1", r"A-\d", "B-2", True, "包含") == "编号\rB-2"
+
+
+def test_replace_new_breaks_beyond_original_stay_lf():
+    """替换文本新引入、原文没有对应位的换行保持 \\n，不去猜它该是什么。"""
+    assert replace_text("旧\r尾", "旧", "新1\n新2", False, "包含") == "新1\r新2\n尾"
 
 
 def test_replace_text_regex_keeps_backref_literal():

@@ -72,7 +72,7 @@ def scheduler_state() -> tuple[str, str]:
         return "off", "本进程未启动调度器"
     jobs = info.get("jobs", 0)
     if jobs <= 0:
-        logger.error("调度器在运行但没有任何 job，日报将不会被推送")
+        logger.error("调度器在运行但没有任何 job，日报将不会自动归档")
         return "error", "调度器在运行但没有任何 job"
     detail = f"{jobs} 个 job"
     if info.get("next_run"):

@@ -2,94 +2,15 @@
  * 生成任务：成功之后"记住这次组合"失败，不能把结论翻成失败。
  *
  * 现场是这样的：图已经导出到输出目录、记录也已经上报，只剩"把上次用的模板/
- * 作者记下来"这一步。它在主 try 里，saveConfig 一抛（磁盘满、文件被占用、
+ * 合作代理记下来"这一步。它在主 try 里，saveConfig 一抛（磁盘满、文件被占用、
  * 配置被别处改坏）→ catch 把 result 改成失败 → 员工看到"生成失败"必然再点
  * 一次 → 撞 409（当天重复提交）→ 白跑一轮 Photoshop，还多一条 failed
  * 污染失败率。整条链的起点只是一个"顺手记一下"。
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h, ref } from 'vue'
-import { mount } from '@vue/test-utils'
-
-const mocks = vi.hoisted(() => ({
-  exportImage: vi.fn(),
-  exportStatus: vi.fn(),
-  saveConfig: vi.fn(),
-  cancelExport: vi.fn(),
-  toast: vi.fn(),
-  confirm: vi.fn(async () => true),
-}))
-
-vi.mock('../api/sidecar', () => ({
-  api: {
-    exportImage: (p: unknown) => mocks.exportImage(p),
-    exportStatus: (id: string) => mocks.exportStatus(id),
-    saveConfig: (p: unknown) => mocks.saveConfig(p),
-    cancelExport: (id: string) => mocks.cancelExport(id),
-  },
-}))
-
-vi.mock('./useToast', () => ({ useToast: () => ({ toast: mocks.toast }) }))
-vi.mock('./useConfirm', () => ({ useConfirm: () => ({ confirm: mocks.confirm }) }))
-
-import { useExportTask } from './useExportTask'
-import type { ClientConfig } from '../api/sidecar'
-
-function okResult(over: Record<string, unknown> = {}) {
-  return {
-    ok: true,
-    finished: true,
-    task_id: 'task-1',
-    image_path: 'C:/期刊录用/李四.jpg',
-    image_name: '李四.jpg',
-    warnings: [],
-    duration_ms: 8000,
-    uploaded: true,
-    queued: false,
-    upload_message: '',
-    record_id: 1,
-    ...over,
-  }
-}
-
-function makeOpts(over: Record<string, unknown> = {}) {
-  const author = ref('李四')
-  const title = ref('基于深度学习的图像分割方法研究')
-  const opts = {
-    templateId: ref('tpl-1'),
-    author,
-    title,
-    partner: ref('华东出版社'),
-    config: () => ({ auto_clear: true }) as unknown as ClientConfig,
-    canStart: () => true,
-    onExported: vi.fn(),
-    scrollResult: vi.fn(async () => {}),
-    focusAuthor: vi.fn(),
-    ...over,
-  }
-  return { opts, author, title }
-}
-
-/**
- * 在真组件里调用 composable。
- *
- * 直接调会报警「onUnmounted 没有活动组件」，那个警告背后是更实际的问题：
- * 组件的卸载清理（stopTimers）根本没被注册。挂一个空组件既消掉警告，
- * 也顺带证明这个 composable 在组件里能正常用。
- */
-function mountTask(opts: Record<string, unknown>) {
-  let task: ReturnType<typeof useExportTask> | undefined
-  const Host = defineComponent({
-    setup() {
-      task = useExportTask(opts as never)
-      return () => h('div')
-    },
-  })
-  mount(Host)
-  if (!task) throw new Error('composable 没有被调用')
-  return task
-}
+import { flushPromises } from '@vue/test-utils'
+import { makeOpts, mocks, mountTask, okResult } from './exportTaskFixture'
 
 describe('useExportTask · 记住上次组合失败不算生成失败', () => {
   beforeEach(() => {
@@ -97,9 +18,78 @@ describe('useExportTask · 记住上次组合失败不算生成失败', () => {
     mocks.exportStatus.mockReset()
     mocks.saveConfig.mockReset()
     mocks.toast.mockReset()
+    mocks.confirm.mockReset()
+    mocks.confirm.mockResolvedValue(true)
+    mocks.cancelExport.mockReset()
     mocks.exportImage.mockResolvedValue({ ok: true, task_id: 'task-1', state: 'started' })
     mocks.exportStatus.mockResolvedValue(okResult())
     mocks.saveConfig.mockResolvedValue({ ok: true, config: {} })
+  })
+
+  it('已出图但记录待保存：保留草稿，取消确认不会再次启动，重开只查原任务', async () => {
+    const config = () => ({ employee_name: '张三', server_url: 'https://example.org', auto_clear: true })
+    const { opts, author } = makeOpts({ config })
+    mocks.exportStatus.mockResolvedValueOnce({
+      ok: false, finished: true, unsettled: true, image_path: 'D:/李四.jpg', error: '待补存',
+    })
+    const task = mountTask(opts)
+    await task.submit()
+    expect(task.needsCheck.value).toBe(true)
+    expect(author.value).toBe('李四')
+    mocks.confirm.mockResolvedValueOnce(false)
+    await task.submit()
+    expect(mocks.exportImage).toHaveBeenCalledTimes(1)
+    mountTask(makeOpts({ config: () => ({ ...config(), employee_name: '其他员工' }) }).opts)
+    expect(mocks.exportStatus).toHaveBeenCalledTimes(1)
+    const next = makeOpts({ config })
+    next.author.value = '新草稿'
+    const recovered = mountTask(next.opts)
+    await flushPromises()
+    expect(mocks.exportStatus).toHaveBeenCalledTimes(2)
+    expect(mocks.exportStatus).toHaveBeenLastCalledWith('task-1')
+    expect(recovered.result.value?.ok).toBe(true)
+    expect(recovered.needsCheck.value).toBe(true)
+    expect(next.author.value).toBe('新草稿')
+    expect(next.opts.onExported).not.toHaveBeenCalled()
+    expect(mocks.exportImage).toHaveBeenCalledTimes(1)
+    mountTask(makeOpts({ config }).opts)
+    expect(mocks.exportStatus).toHaveBeenCalledTimes(2)
+  })
+
+  it('重新生成确认框尚未返回时连点不会弹出第二次或重复提交', async () => {
+    const { opts } = makeOpts({ config: () => ({ auto_clear: false }) })
+    const task = mountTask(opts)
+    await task.submit()
+    expect(mocks.exportImage).toHaveBeenCalledTimes(1)
+
+    let resolveConfirm!: (value: boolean) => void
+    mocks.confirm.mockImplementationOnce(() => new Promise<boolean>((resolve) => { resolveConfirm = resolve }))
+    const first = task.submit()
+    const second = task.submit()
+
+    expect(mocks.confirm).toHaveBeenCalledTimes(1)
+    resolveConfirm(true)
+    await Promise.all([first, second])
+    expect(mocks.exportImage).toHaveBeenCalledTimes(2)
+  })
+
+  it('切换稿件不触发重复确认，回到原稿仍需核对，补传回执只更新原任务', async () => {
+    const { opts, title } = makeOpts({ config: () => ({ auto_clear: false }) })
+    const task = mountTask(opts)
+    mocks.exportStatus.mockResolvedValueOnce(okResult({ queued: true, uploaded: false }))
+    await task.submit()
+    const original = title.value
+    expect(task.needsCheck.value).toBe(true)
+    title.value = '另一篇'
+    expect(task.previous.value).toBe(true)
+    expect(task.needsCheck.value).toBe(false)
+    mocks.exportStatus.mockResolvedValueOnce(okResult({ task_id: 'other' }))
+    await task.refreshDelivery()
+    expect(task.result.value).toMatchObject({ queued: true })
+    await task.refreshDelivery()
+    expect(task.result.value).toMatchObject({ uploaded: true, queued: false })
+    title.value = original
+    expect(task.needsCheck.value).toBe(true)
   })
 
   it('saveConfig 抛异常时，结果仍然是成功', async () => {
@@ -110,6 +100,22 @@ describe('useExportTask · 记住上次组合失败不算生成失败', () => {
     await task.submit()
 
     expect(task.result.value?.ok).toBe(true)
+  })
+
+  it('保存上次组合尚未返回时不拖住生成成功和连续录入', async () => {
+    let finish!: (value: { ok: true; config: Record<string, never> }) => void
+    mocks.saveConfig.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const { opts, author, title } = makeOpts()
+    const task = mountTask(opts)
+
+    await task.submit()
+
+    expect(task.busy.value).toBe(false)
+    expect(task.result.value?.ok).toBe(true)
+    expect(opts.onExported).toHaveBeenCalledTimes(1)
+    expect(author.value).toBe('')
+    expect(title.value).toBe('')
+    finish({ ok: true, config: {} })
   })
 
   it('saveConfig 抛异常时，照样提示「生成成功」', async () => {
@@ -145,7 +151,7 @@ describe('useExportTask · 记住上次组合失败不算生成失败', () => {
     expect(opts.onExported).toHaveBeenCalled()
   })
 
-  it('saveConfig 正常时带上本次用的模板/伙伴/作者', async () => {
+  it('记住模板和代理，不恢复已清空的作者', async () => {
     const { opts } = makeOpts()
     const task = mountTask(opts)
 
@@ -154,7 +160,6 @@ describe('useExportTask · 记住上次组合失败不算生成失败', () => {
     expect(mocks.saveConfig).toHaveBeenCalledWith({
       last_template_id: 'tpl-1',
       last_partner: '华东出版社',
-      last_author: '李四',
     })
   })
 
@@ -197,6 +202,9 @@ describe('useExportTask · 上传结局如实提示（不再一律说"自动补�
     mocks.exportStatus.mockReset()
     mocks.saveConfig.mockReset()
     mocks.toast.mockReset()
+    mocks.confirm.mockReset()
+    mocks.confirm.mockResolvedValue(true)
+    mocks.cancelExport.mockReset()
     mocks.exportImage.mockResolvedValue({ ok: true, task_id: 'task-1', state: 'started' })
     mocks.saveConfig.mockResolvedValue({ ok: true, config: {} })
   })
@@ -213,7 +221,7 @@ describe('useExportTask · 上传结局如实提示（不再一律说"自动补�
   it('死信（413/超限）：明说不会再自动补传，且用 error 级', async () => {
     const [msg, kind] = await runOnce({ uploaded: false, queued: false, dead_lettered: true })
     expect(kind).toBe('error')
-    expect(msg).toContain('死信')
+    expect(msg).toContain('本地留档')
     expect(msg).not.toContain('联网后自动补传')
   })
 
@@ -223,9 +231,10 @@ describe('useExportTask · 上传结局如实提示（不再一律说"自动补�
     expect(msg).toContain('自动补传')
   })
 
-  it('服务端已有记录（duplicate）：按已同步处理，success 级', async () => {
+  it('已有记录不表示新图已上传', async () => {
     const [msg, kind] = await runOnce({ uploaded: false, duplicate: true })
-    expect(kind).toBe('success')
+    expect(kind).toBe('warning')
+    expect(msg).toContain('未替换')
     expect(msg).toContain('已有这条记录')
   })
 
@@ -233,65 +242,5 @@ describe('useExportTask · 上传结局如实提示（不再一律说"自动补�
     const [msg, kind] = await runOnce({ uploaded: false, queued: false })
     expect(kind).toBe('warning')
     expect(msg).toContain('不会自动补传')
-  })
-})
-
-describe('useExportTask · 轮询失败不立即定性', () => {
-  beforeEach(() => {
-    mocks.exportImage.mockReset()
-    mocks.exportStatus.mockReset()
-    mocks.saveConfig.mockReset()
-    mocks.toast.mockReset()
-    mocks.exportImage.mockResolvedValue({ ok: true, task_id: 'task-1', state: 'started' })
-    mocks.saveConfig.mockResolvedValue({ ok: true, config: {} })
-    vi.useFakeTimers()
-  })
-
-  /** 让 submit 走到第一次轮询、并把失败后的重试定时器挂上 */
-  async function settleMicrotasks() {
-    for (let i = 0; i < 5; i++) await Promise.resolve()
-  }
-
-  it('状态查询失败一次后恢复：结果仍按真实终态算，不会判成生成失败', async () => {
-    mocks.exportStatus.mockRejectedValueOnce(new Error('本地服务正在重启'))
-    mocks.exportStatus.mockResolvedValue(okResult())
-    const { opts } = makeOpts()
-    const task = mountTask(opts)
-
-    const done = task.submit()
-    await settleMicrotasks()
-    expect(mocks.exportStatus).toHaveBeenCalledTimes(1)
-    // 15 秒过去了：容错窗口内一直在重试，没有提前落结论
-    await vi.advanceTimersByTimeAsync(15_000)
-    await done
-
-    expect(task.result.value?.ok).toBe(true)
-    expect(mocks.exportStatus).toHaveBeenCalledTimes(2)
-    vi.useRealTimers()
-  })
-
-  it('连续失败超过容错才定性，文案是「结果未知、去输出目录确认」而不是「生成失败」', async () => {
-    mocks.exportStatus.mockRejectedValue(new Error('Failed to fetch'))
-    const { opts } = makeOpts()
-    const task = mountTask(opts)
-
-    const done = task.submit()
-    await settleMicrotasks()
-    await vi.advanceTimersByTimeAsync(9_000)
-    // 9 秒还没到 10 秒容错：仍在等，不落结论
-    expect(task.result.value).toBeNull()
-    expect(task.busy.value).toBe(true)
-
-    await vi.advanceTimersByTimeAsync(3_000)
-    await done
-    const res = task.result.value
-    expect(res?.ok).toBe(false)
-    if (!res || res.ok) throw new Error('应当落成失败结果')
-    expect(res.error).toContain('输出目录')
-    expect(res.error).not.toContain('生成失败')
-    // 图可能已经出了：绝不能去写"上次组合"，也不能提示成功
-    expect(mocks.saveConfig).not.toHaveBeenCalled()
-    expect(mocks.toast).not.toHaveBeenCalled()
-    vi.useRealTimers()
   })
 })

@@ -19,9 +19,11 @@ class ImageValidationError(Exception):
     """上传内容不是有效图片（扩展名对但内容是别的）"""
 
 
-def _ext_of(filename: str, fallback: str = "jpg") -> str:
+def _ext_of(filename: str) -> str:
     suffix = Path(filename).suffix.lower().lstrip(".")
-    return suffix if suffix in ALLOWED_EXT else fallback
+    if suffix not in ALLOWED_EXT:
+        raise ImageValidationError("仅支持 JPG、PNG、TIFF 图片")
+    return suffix
 
 
 def _to_stored(path: Path) -> str:
@@ -90,23 +92,42 @@ def save_image(file_storage, work_date: date) -> tuple[str, str, str]:
     目录会慢慢混进一堆打不开的"图片"，后台点开全是裂图，而备份还在忠实地
     把这些垃圾每天镜像一遍。
     """
-    original_name = (file_storage.filename or "image.jpg").strip()
+    original_name = Path((file_storage.filename or "image.jpg").strip()).name[:255] or "image.jpg"
     ext = _ext_of(original_name)
     day_dir = IMAGES_DIR / f"{work_date:%Y}" / f"{work_date:%m}" / f"{work_date:%d}"
     day_dir.mkdir(parents=True, exist_ok=True)
 
     stem = uuid.uuid4().hex
     image_path = day_dir / f"{stem}.{ext}"
-    file_storage.save(image_path)
+    try:
+        file_storage.save(image_path)
+    except Exception:
+        image_path.unlink(missing_ok=True)
+        raise
 
     try:
         from PIL import Image
 
         with Image.open(image_path) as probe:
-            probe.verify()  # 只读文件头与校验和，不解码整张图，快
+            # verify() 不一定触发像素解码；load() 才能识别被截断的 JPEG/PNG。
+            probe.load()
+            if probe.width < 1 or probe.height < 1:
+                raise ValueError("图片尺寸无效")
+            actual = (probe.format or "").upper()
+            allowed_formats = {
+                "jpg": {"JPEG"}, "jpeg": {"JPEG"},
+                "png": {"PNG"}, "tif": {"TIFF"}, "tiff": {"TIFF"},
+            }
+            if actual not in allowed_formats.get(ext, set()):
+                raise ValueError("图片内容与扩展名不一致")
     except ImportError:
-        # 没装 Pillow 时退回"只信扩展名"，不能让上传整体挂掉
-        logger.warning("未安装 Pillow，跳过图片内容校验")
+        # 生产依赖包含 Pillow。缺组件时不能把任意字节存入交付目录——那会让
+        # “上传成功”与图片实际不可读同时成立，且之后的备份会永久复制它。
+        try:
+            image_path.unlink(missing_ok=True)
+        except OSError:
+            logger.warning("清理无效上传失败 %s", image_path)
+        raise ImageValidationError("服务器缺少图片校验组件，不能接收图片，请联系管理员") from None
     except Exception as e:  # noqa: BLE001 - 任何解码失败都算无效图片
         try:
             image_path.unlink(missing_ok=True)
@@ -128,6 +149,10 @@ def save_image(file_storage, work_date: date) -> tuple[str, str, str]:
                 img.save(thumb_file, "JPEG", quality=82, optimize=True)
                 thumb_path = _to_stored(thumb_file)
         except Exception as e:  # noqa: BLE001 - 缩略图失败不影响主流程
+            try:
+                (day_dir / f"{stem}_thumb.jpg").unlink(missing_ok=True)
+            except OSError:
+                pass
             logger.warning("生成缩略图失败（回退用原图）: %s", e)
 
     return _to_stored(image_path), thumb_path, original_name
@@ -166,12 +191,21 @@ def image_preview_bytes(path: Path) -> bytes:
         return out.getvalue()
 
 
-def delete_image(image_path: str | None, thumb_path: str | None) -> None:
+def delete_image(image_path: str | None, thumb_path: str | None) -> int:
+    """删除原图与缩略图，返回本次实际删掉的文件数。
+
+    路径越界/文件本就不在/被占用删不掉都不计数：调用方（回收站清理）
+    拿它统计“清理了多少图片”，不能把尝试次数当成功次数。
+    """
+    removed = 0
     for stored in (image_path, thumb_path):
         path = resolve_image_path(stored)
         if path is None:
             continue
         try:
+            existed = path.exists()
             path.unlink(missing_ok=True)
+            removed += int(existed)
         except OSError as e:
             logger.warning("删除图片失败 %s: %s", path, e)
+    return removed

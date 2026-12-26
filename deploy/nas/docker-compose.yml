@@ -1,7 +1,7 @@
 # 绿联 NAS（UGOS Pro）/ 任意 Docker 主机部署 —— 服务端 + 日报
 #
-# 服务端不内置任何出站推送通道，只需容器能出网访问 443（如需接 webhook 告警）。
-# 旧版本的第三方桥接（host.docker.internal:13000）已删除，extra_hosts 也就不再需要了。
+# 服务端没有任何出站推送通道（群机器人 / webhook 均已删除），
+# 报表与告警只在网站后台展示，容器无需出网。
 #
 # 数据全部在 ./data（数据库 / 成品图 / 日报 / 备份），备份这个目录即可。
 #
@@ -16,7 +16,13 @@ services:
     # 与根 compose 同款：默认用本地 tag；指定 PSLUYONG_IMAGE 可直接跑流水线产出的
     # 镜像（如 ghcr.io/<owner>/psluyong-lite），NAS 上就不必再 build。
     # 版本 = tag 或 sha-<短SHA>，回滚指定旧版本。见 docs/DEPLOY.md 第五、八节。
-    image: ${PSLUYONG_IMAGE:-psluyong-lite}:${PSLUYONG_IMAGE_TAG:-latest}
+    #
+    # TAG **必填**（`?` 不设就报错）。原先回落 `:-latest` 是个陷阱：流水线只推
+    # 版本号与 sha-<短SHA>、**不推 latest**，漏填 TAG 时 `docker pull` 必然
+    # `manifest unknown`，现场会误判成"镜像没发出来"，白白排查半天。
+    #   本机构建：PSLUYONG_IMAGE_TAG=local docker compose up -d --build
+    #   流水线镜像：在 .env 设置 PSLUYONG_IMAGE_TAG=1.2.3 后 docker compose pull && docker compose up -d --no-build
+    image: ${PSLUYONG_IMAGE:-psluyong-lite}:${PSLUYONG_IMAGE_TAG:?必须设置 PSLUYONG_IMAGE_TAG 例如 1.2.0 或 sha-abc1234 本机构建填 local}
     container_name: psluyong-lite
     # 镜像内以 appuser（UID/GID 1000）运行，这里不要覆盖 user。
     # 首次部署前在 NAS 上做一次属主修正（之后不要再 chmod）：
@@ -40,12 +46,25 @@ services:
       IMAGES_MIRROR_DIR: ${IMAGES_MIRROR_DIR:-}
       # 数据库快照目录：建议指向第二块盘（DEPLOY.md §3.2）
       BACKUP_DIR: ${BACKUP_DIR:-/app/data/backups}
+      # 年度归档目录；单盘阶段在 /app/data/archive，以后切换第二块盘只改部署层。
+      ARCHIVE_DIR: ${ARCHIVE_DIR:-/app/data/archive}
     volumes:
       - ./data:/app/data
       # 图片镜像目标（可选，配了 IMAGES_MIRROR_DIR=/app/mirror 才需要）
       # - /volume2/backup/psluyong-images:/app/mirror
       # 数据库快照目标（可选，配了 BACKUP_DIR=/app/backup 才需要）
       # - /volume2/psluyong-backup:/app/backup
+      # 年度归档目标（可选，配了 ARCHIVE_DIR=/app/archive 才需要）
+      # - /volume2/psluyong-archive:/app/archive
+      # 事故响应（密钥泄露）需要在容器内改写 .env 止血。镜像里的 scripts/rotate_secrets.py
+      # 默认读 /app/.env，而 env_file 只把变量注入进程环境、**不挂文件**——不放开下面
+      # 这行就会「找不到 /app/.env」直接退 1。
+      # 不写模式后缀 = 默认读写（rw），轮换本来就要写回文件；合法的模式只有 `:ro` /
+      # `:rw`，没有 `:ro=false` 这种写法（曾写过，Compose 会静默丢掉，但规范未定义）。
+      # 单文件 bind mount 不允许 rename，脚本遇 EBUSY 会自动退化为原地写并告警。
+      # - ./.env:/app/.env
+      # 改完 .env 必须 `docker compose up -d` 重建容器，进程才读到新值。
+      # 不放这条也能止血：在宿主机改 .env 后同样 `up -d`（见 DEPLOY.md 第七节）。
     # 容器日志限流：默认 json-file 无限增长会吃满 NAS 系统盘
     logging:
       driver: json-file
@@ -58,10 +77,12 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 15s
+      # 首启建表/迁移 + NAS 冷启，15s 会在正常启动途中就判 unhealthy（日志一推假告警）；
+      # 放宽到 40s。注意 unhealthy **不会**触发 restart: unless-stopped（那只管进程退出），
+      # 真自愈靠外部监控盯 /health/ready；autoheal 容器需挂 docker.sock，属架构变更，不引入。
+      start_period: 40s
     deploy:
-      # ⚠ 只能跑 1 份：日报的「今天推过没有」是读标记—发消息—写标记三步、中间无锁，
-      #   两个副本同时到 18:00 会各推一遍一模一样的日报（夜间备份/图片镜像同理）。
+      # ⚠ 只能跑 1 份，防止重复执行夜间备份和图片镜像。
       #   不要加 replicas，也不要 --scale。真要扩副本先做锁选主，见 docs/DEPLOY.md §3.5；
       #   启动时会检测多副本并在日志/仪表盘上报警（只报警，不拦启动）。
       resources:

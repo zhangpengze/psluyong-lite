@@ -1,277 +1,202 @@
-/* 录用记录页：行展开详情、删除/恢复、筛选提交反馈。
+/* 录用记录页交互层：行菜单、筛选折叠、Esc、事件委托与筛选提交反馈。
  *
- * 全部行为走事件委托 + data-* 属性，模板里不再有 onclick 字符串拼接，
- * 之后加 CSP 时这页不用改。
+ * 数据层（详情面板渲染、删除/恢复、滚动位置保持）在 records-detail.js，
+ * 通过 window.RecordsDetail 调用。全部行为走事件委托 + data-* 属性，
+ * 模板里不再有 onclick 字符串拼接，之后加 CSP 时这页不用改。
  */
 (function () {
   'use strict';
 
   var root = document.getElementById('records-root');
   if (!root) return;
-
-  var isAdmin = root.dataset.admin === 'true';
-  var csrf = (document.querySelector('meta[name="csrf-token"]') || {}).content || '';
-  var SCROLL_KEY = 'records-scroll';
-
-  /* ---------- 小工具 ---------- */
-  // 会话过期去登录时带上 next：登录后回到当前筛选/页码，而不是被丢回仪表盘
-  function goLogin() {
-    location.href = '/login?next=' + encodeURIComponent(location.pathname + location.search);
+  var D = window.RecordsDetail || {};
+  var unassigned = root.querySelector('[name=unassigned]');
+  var partner = document.getElementById('f-partner');
+  if (unassigned && partner) {
+    unassigned.addEventListener('change', function () {
+      partner.disabled = unassigned.checked;
+      if (unassigned.checked) partner.value = '';
+      unassigned.form.requestSubmit();
+    });
   }
 
-  function fmtTime(iso) {
-    if (!iso) return '-';
-    var d = new Date(iso);
-    if (isNaN(d.getTime())) return iso;
-    var p = function (n) { return String(n).padStart(2, '0'); };
-    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) +
-      ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
-  }
-
-  function field(label, value, opts) {
-    opts = opts || {};
-    var box = document.createElement('div');
-    box.className = 'detail-field';
-    var k = document.createElement('div');
-    k.className = 'k';
-    k.textContent = label;
-    var v = document.createElement('div');
-    v.className = 'v' + (opts.mono ? ' mono' : '') + (opts.danger ? ' danger' : '') + (opts.warn ? ' warn' : '');
-    v.textContent = value === null || value === undefined || value === '' ? '-' : String(value);
-    box.appendChild(k);
-    box.appendChild(v);
-    return box;
-  }
-
-  function reloadKeepingScroll() {
-    try { sessionStorage.setItem(SCROLL_KEY, String(window.scrollY)); } catch (e) { /* 忽略 */ }
-    location.reload();
-  }
-
-  window.addEventListener('load', function () {
-    try {
-      var y = sessionStorage.getItem(SCROLL_KEY);
-      if (y) {
-        window.scrollTo(0, parseInt(y, 10) || 0);
-        sessionStorage.removeItem(SCROLL_KEY);
-      }
-    } catch (e) { /* 忽略 */ }
+  root.querySelectorAll('[data-quick-filter]').forEach(function (box) {
+    box.addEventListener('change', function () { box.form.requestSubmit(); });
   });
-
-  /* ---------- 详情面板 ---------- */
-  function buildDetail(d) {
-    var wrap = document.createElement('div');
-    wrap.className = 'detail-body';
-
-    var grid = document.createElement('div');
-    grid.className = 'detail-grid';
-    grid.appendChild(field('工作日期', d.work_date));
-    grid.appendChild(field('提交时间', fmtTime(d.created_at)));
-    grid.appendChild(field('员工', d.employee_name));
-    grid.appendChild(field('模板', d.template_name));
-    grid.appendChild(field('模板 ID', d.template_id, { mono: true }));
-    grid.appendChild(field('合作伙伴', d.partner_name));
-    grid.appendChild(field('作者', d.author));
-    grid.appendChild(field('标题', d.title));
-    grid.appendChild(field('提交机器', d.client_machine, { mono: true }));
-    grid.appendChild(field('PS 版本', d.ps_version, { mono: true }));
-    grid.appendChild(field('耗时', d.processing_ms ? (d.processing_ms / 1000).toFixed(1) + ' s' : '-'));
-    /* 图片只展示原始文件名：to_dict() 刻意不含服务器绝对路径（与 CSV 删「图片路径」
-       列同一约束，审计 B3/D1），要看图走下方「查看原图」的鉴权接口 */
-    grid.appendChild(field('图片文件名', d.image_filename, { mono: true }));
-    if (d.error_message) grid.appendChild(field('错误信息', d.error_message, { danger: true }));
-    if (d.warnings && d.warnings.length) {
-      grid.appendChild(field('生成告警（' + d.warnings.length + '）', d.warnings.join('；'), { warn: true }));
+  var start = document.getElementById('f-start');
+  var end = document.getElementById('f-end');
+  var dateError = document.getElementById('filter-date-error');
+  function clearDateError() {
+    if (dateError) {
+      dateError.textContent = '';
+      dateError.hidden = true;
     }
-    wrap.appendChild(grid);
+  }
+  function syncDates() {
+    // 浏览器原生的 min/max 只写了一半理由（“值必须为…”），和总览页的中文
+    // 提示也不一致。两个日期在加载后保持独立，提交时由下面统一解释负区间。
+    [start, end].forEach(function (el) {
+      if (!el) return;
+      el.removeAttribute('min');
+      el.removeAttribute('max');
+    });
+    clearDateError();
+  }
+  if (start) start.addEventListener('input', syncDates);
+  if (end) end.addEventListener('input', syncDates);
+  syncDates();
 
-    var actions = document.createElement('div');
-    actions.className = 'detail-actions';
-
-    if (d.has_image) {
-      var view = document.createElement('button');
-      view.type = 'button';
-      view.className = 'btn ghost sm';
-      view.textContent = '查看原图';
-      view.addEventListener('click', function () {
-        // TIFF 等浏览器不能原生解码的格式由服务端 preview=1 转 JPEG；JPEG/PNG 仍返回原字节
-        openLightbox('/api/v1/records/' + d.id + '/image?preview=1', d.author + '《' + d.title + '》');
+  /* ---------- 筛选栏折叠（仅窄屏可见） ---------- */
+  // 手机上五个筛选控件换行后把首屏吃掉四成。默认收起，点开才展开。
+  // 用 .expanded 类而不是 hidden 属性：CSS 里 .filter-collapsible:not(.expanded) .filter-bar
+  // 直接 display:none，桌面端完全没有这个类，样式也不受影响。
+  var collapsible = document.querySelector('.filter-collapsible');
+  var toggleBtn = null;
+  if (collapsible) {
+    toggleBtn = collapsible.querySelector('.filter-toggle');
+    if (toggleBtn) {
+      toggleBtn.addEventListener('click', function () {
+        var open = collapsible.classList.toggle('expanded');
+        toggleBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        if (open) {
+          // 展开后把焦点送到第一个筛选项，键盘用户不用再 Tab 好几下
+          var first = collapsible.querySelector('.filter-bar input, .filter-bar select');
+          if (first) first.focus();
+        }
       });
-      actions.appendChild(view);
-    }
-    if (isAdmin) {
-      var del = document.createElement('button');
-      del.type = 'button';
-      del.className = 'btn ghost sm danger-text';
-      del.textContent = '删除此记录';
-      del.addEventListener('click', function () { delRecord(d.id, del); });
-      actions.appendChild(del);
-    }
-    wrap.appendChild(actions);
-    return wrap;
-  }
-
-  function closeAllDetails() {
-    document.querySelectorAll('tr.detail-row').forEach(function (el) { el.remove(); });
-    document.querySelectorAll('tr.row-click.open').forEach(function (el) {
-      setExpanded(el, false);
-    });
-  }
-
-  /* 展开状态挂在真正的按钮上：<tr> 不是可聚焦控件，aria-expanded 放它身上读屏不认 */
-  function setExpanded(tr, open) {
-    tr.classList.toggle('open', open);
-    var btn = tr.querySelector('[data-toggle-detail]');
-    if (!btn) return;
-    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
-    var label = open ? btn.dataset.collapseLabel : btn.dataset.expandLabel;
-    if (label) btn.setAttribute('aria-label', label);
-  }
-
-  async function toggleDetail(tr) {
-    var next = tr.nextElementSibling;
-    if (next && next.classList.contains('detail-row')) {
-      next.remove();
-      setExpanded(tr, false);
-      return;
-    }
-
-    closeAllDetails();
-
-    var detail = document.createElement('tr');
-    detail.className = 'detail-row';
-    detail.id = 'detail-' + tr.dataset.id;
-    var td = document.createElement('td');
-    var colCount = tr.closest('table').querySelectorAll('thead th').length;
-    td.colSpan = colCount;
-
-    var loading = document.createElement('div');
-    loading.className = 'detail-loading';
-    loading.setAttribute('role', 'status');
-    loading.setAttribute('aria-live', 'polite');
-    td.appendChild(loading);
-    detail.appendChild(td);
-    tr.after(detail);
-    setExpanded(tr, true);
-    // 先挂进文档再写文字，aria-live 才会把"加载中…"播报出去
-    loading.textContent = '加载中…';
-
-    try {
-      var res = await fetchJSON('/api/v1/records/' + tr.dataset.id, {}, 12000);
-      if (res.status === 401) {
-        goLogin();
-        return;
-      }
-      if (!res.data.ok) throw new Error(res.data.error || '加载失败');
-      td.replaceChildren(buildDetail(res.data.data));
-    } catch (err) {
-      td.replaceChildren();
-      var box = document.createElement('div');
-      box.className = 'detail-loading';
-      box.textContent = '详情加载失败：' + (err.message || err);
-      td.appendChild(box);
-      toast('详情加载失败', 'error');
     }
   }
 
-  /* ---------- 删除 / 恢复 ---------- */
-  async function delRecord(id, btn) {
-    var ok = await confirmDialog({
-      title: '删除这条记录？',
-      message: '删除后不进列表与统计，可在下方"回收站"一键恢复，图片文件会保留。',
-      okText: '删除',
-      danger: true
-    });
-    if (!ok) return;
-
-    await withBusy(btn, async function () {
-      try {
-        var res = await fetchJSON('/api/v1/records/' + id, {
-          method: 'DELETE',
-          headers: { 'X-CSRF-Token': csrf }
-        }, 15000);
-        if (res.status === 401) {
-          goLogin();
-          return;
-        }
-        if (res.data.ok) {
-          toast('已删除，可在回收站恢复', 'success');
-          // 留 600ms 让 toast 先被看到，再刷新（立即 reload 会把提示一起冲掉）
-          setTimeout(reloadKeepingScroll, 600);
-        } else {
-          toast(res.data.error || '删除失败', 'error');
-        }
-      } catch (err) {
-        toast(err.message || '删除失败', 'error');
-      }
-    });
+  /* 校验失败 / 反区间时把折叠的筛选栏展开，否则错误提示藏在 display:none 里，
+     用户只看到「点了筛选没反应」。collapsible 与 toggleBtn 都可能不存在
+     （桌面端没有折叠开关），必须判空后再用。 */
+  function revealFilters() {
+    if (collapsible) collapsible.classList.add('expanded');
+    if (toggleBtn) toggleBtn.setAttribute('aria-expanded', 'true');
   }
 
-  async function restoreRecord(id, btn) {
-    var ok = await confirmDialog({
-      title: '恢复这条记录？',
-      message: '恢复后将重新出现在列表与统计中。',
-      okText: '恢复',
-      danger: false
-    });
-    if (!ok) return;
-
-    await withBusy(btn, async function () {
-      try {
-        var res = await fetchJSON('/api/v1/records/' + id + '/restore', {
-          method: 'POST',
-          headers: { 'X-CSRF-Token': csrf }
-        }, 15000);
-        if (res.status === 401) {
-          goLogin();
-          return;
-        }
-        if (res.data.ok) {
-          toast('已恢复', 'success');
-          setTimeout(reloadKeepingScroll, 600);
-        } else {
-          toast(res.data.error || '恢复失败', 'error');
-        }
-      } catch (err) {
-        toast(err.message || '恢复失败', 'error');
-      }
+  /* ---------- 行尾 ⋯ 菜单 ---------- */
+  // 逐行删除按钮收进菜单：同时只开一个，点外部/Esc 关闭，关闭后焦点还给触发按钮
+  function closeMenus(except) {
+    document.querySelectorAll('.row-menu-pop').forEach(function (pop) {
+      if (pop === except) return;
+      pop.hidden = true;
+      var btn = pop.closest('.row-menu') && pop.closest('.row-menu').querySelector('[data-menu-toggle]');
+      if (btn) btn.setAttribute('aria-expanded', 'false');
     });
   }
 
   /* ---------- 事件委托 ---------- */
   document.addEventListener('click', function (e) {
+    var menuBtn = e.target.closest('[data-menu-toggle]');
+    if (menuBtn) {
+      e.stopPropagation();
+      var pop = menuBtn.parentElement.querySelector('.row-menu-pop');
+      var willOpen = pop.hidden;
+      closeMenus(willOpen ? pop : null);
+      pop.hidden = !willOpen;
+      menuBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+      if (willOpen) {
+        var first = pop.querySelector('button');
+        if (first) first.focus({preventScroll:true});
+      }
+      return;
+    }
+    // 点菜单外部任意处 → 收起所有菜单（但点菜单内的按钮要先让它的处理跑完）
+    if (!e.target.closest('.row-menu-pop')) closeMenus(null);
+
     var toggle = e.target.closest('[data-toggle-detail]');
     if (toggle) {
       e.stopPropagation();
       var owner = toggle.closest('tr.row-click');
-      if (owner) toggleDetail(owner);
+      if (owner) D.toggleDetail(owner);
       return;
     }
 
     var delBtn = e.target.closest('[data-delete]');
     if (delBtn) {
       e.stopPropagation();
-      delRecord(delBtn.getAttribute('data-delete'), delBtn);
+      delBtn.closest('.row-menu').querySelector('[data-menu-toggle]').focus({preventScroll:true});
+      closeMenus(null);
+      D.delRecord(delBtn.getAttribute('data-delete'), delBtn);
       return;
     }
 
     var restoreBtn = e.target.closest('[data-restore]');
     if (restoreBtn) {
       e.stopPropagation();
-      restoreRecord(restoreBtn.getAttribute('data-restore'), restoreBtn);
+      D.restoreRecord(restoreBtn.getAttribute('data-restore'), restoreBtn);
       return;
     }
 
     var row = e.target.closest('tr.row-click');
     if (row && !e.target.closest('button, a, [data-full]')) {
-      toggleDetail(row);
+      D.toggleDetail(row);
     }
+  });
+
+  /* ---------- 键盘：Esc 收起详情 ---------- */
+  // modal / lightbox 的 Esc 由 ui.js 处理。这里只管详情行：
+  // 之前 Esc 只在点过「收起」后才生效——因为没监听，只能再点一次按钮。
+  // 收起后把焦点还给触发行的展开按钮，键盘用户不丢位置。
+  document.addEventListener('keydown', function (e) {
+    if (document.querySelector('dialog[open]')) return;
+    if (e.key === 'Escape' || e.key === 'Esc') {
+      // 菜单开着时 Esc 只收菜单，不顺手收详情行
+      if (!e.defaultPrevented && document.querySelector('.row-menu-pop:not([hidden])')) {
+        e.preventDefault();
+        var trigger = document.querySelector('[data-menu-toggle][aria-expanded="true"]');
+        closeMenus(null);
+        trigger?.focus({preventScroll:true});
+        return;
+      }
+    }
+    if (e.key !== 'Escape' && e.key !== 'Esc') return;
+    // 同一个按键只能关一层。ui.js 关掉弹窗/灯箱时会 preventDefault，
+    // 这里据此认输即可 —— 不要再去查 DOM 里的 .modal.open：那时弹窗已经
+    // 被同步关掉了，查不到，守卫会失效，导致一次 Esc 把详情行也收掉。
+    if (e.defaultPrevented) return;
+    // 第三层保险：万一将来某个页面的遮罩不是用 ui.js 管理、也不 preventDefault
+    if (document.querySelector('.modal.open, .lightbox.open')) return;
+    var openRow = document.querySelector('tr.row-click.open');
+    if (!openRow) return;
+    e.preventDefault();
+    var btn = openRow.querySelector('[data-toggle-detail]');
+    D.closeAllDetails();
+    if (btn) btn.focus();
   });
 
   /* ---------- 筛选提交反馈 ---------- */
   var form = document.getElementById('filter-form');
   if (form) {
-    form.addEventListener('submit', function () {
+    form.addEventListener('invalid', function () {
+      revealFilters();
+    }, true);
+    window.addEventListener('pageshow', function () {
+      syncDates();
+      // 后退/前进恢复页面时按钮可能还停在「筛选中…」的禁用态。
+      // partner / unassigned / submit 都是可选元素，缺一个不该让整段恢复失效。
+      if (partner && unassigned) partner.disabled = unassigned.checked;
+      var submit = document.getElementById('filter-submit');
+      if (submit) {
+        submit.disabled = false;
+        submit.removeAttribute('aria-busy');
+        submit.textContent = '筛选';
+      }
+    });
+    form.addEventListener('submit', function (event) {
+      // 提交前即时提示；服务端仍会兜底，防止浏览器原生校验或刷新状态下
+      // 页面悄悄把反区间自动对调。
+      if (start && end && start.value && end.value && start.value > end.value) {
+        event.preventDefault();
+        revealFilters();
+        if (dateError) {
+          dateError.textContent = '开始日期不能晚于结束日期';
+          dateError.hidden = false;
+        }
+        start.focus();
+        return;
+      }
       var btn = document.getElementById('filter-submit');
       if (!btn) return;
       btn.disabled = true;

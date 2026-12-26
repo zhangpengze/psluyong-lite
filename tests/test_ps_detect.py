@@ -13,6 +13,7 @@ import pytest
 from client.sidecar.ps_detect import (
     detect_with,
     is_photoshop_exe,
+    list_installs,
     pick_best,
     version_sort_key,
     _year_from_name,
@@ -159,3 +160,83 @@ def test_to_dict_给人看的字段(tmp_path):
     assert d["source_label"] == "系统注册表识别"
     assert d["path"] == cs6
     assert d["override_missing"] is False
+
+
+# ========== 多版本枚举与版本选择 ==========
+
+
+def test_list_installs_合并去重_带progid_按版本降序(tmp_path, monkeypatch):
+    """CS6 + 2024 共存：三路候选与 ProgID 登记合并，同一路径只出现一次。"""
+    cs6 = _fake_exe(tmp_path, "Adobe Photoshop CS6 (64 Bit)")
+    ps2024 = _fake_exe(tmp_path, "Adobe Photoshop 2024")
+    monkeypatch.setattr(
+        "client.sidecar.ps_detect._file_version",
+        lambda p: "13.0.0" if "CS6" in p else "25.0.0",
+    )
+    installs = list_installs(
+        _collectors([cs6], [], [ps2024, cs6]),
+        progid_map=[("Photoshop.Application.60", cs6), ("Photoshop.Application.180", ps2024)],
+    )
+    assert [i["path"] for i in installs] == [ps2024, cs6], "版本高的在前，且不重复"
+    assert installs[0]["progid"] == "Photoshop.Application.180"
+    assert installs[1]["progid"] == "Photoshop.Application.60"
+    assert installs[0]["label"] == "Adobe Photoshop 2024"
+
+
+def test_list_installs_无progid登记的绿色版也列出但钉不住(tmp_path, monkeypatch):
+    portable = _fake_exe(tmp_path, "PhotoshopPortable")
+    monkeypatch.setattr("client.sidecar.ps_detect._file_version", lambda p: "")
+    installs = list_installs(_collectors([], [], [portable]), progid_map=[])
+    assert len(installs) == 1 and installs[0]["progid"] == ""
+
+
+def test_钉住版本_优先于最高版本自动识别(tmp_path, monkeypatch):
+    """真实踩坑：版本无关 ProgID 的 CLSID 指向 CS6 而 CurVer 说 2024。
+    员工钉住 CS6 时识别结果必须是 CS6，且带上它的版本专属 ProgID。"""
+    cs6 = _fake_exe(tmp_path, "Adobe Photoshop CS6 (64 Bit)")
+    ps2024 = _fake_exe(tmp_path, "Adobe Photoshop 2024")
+    monkeypatch.setattr(
+        "client.sidecar.ps_detect._file_version",
+        lambda p: "13.0.0" if "CS6" in p else "25.0.0",
+    )
+    installs = list_installs(
+        _collectors([cs6, ps2024]),
+        progid_map=[("Photoshop.Application.60", cs6), ("Photoshop.Application.180", ps2024)],
+    )
+    info = detect_with(
+        _collectors([cs6, ps2024]), installs=installs,
+        preferred_progid="Photoshop.Application.60",
+    )
+    assert info.path == cs6
+    assert info.progid == "Photoshop.Application.60"
+    assert info.installs == installs
+
+
+def test_钉住的版本已卸载_回落自动识别并带回清单(tmp_path, monkeypatch):
+    ps2024 = _fake_exe(tmp_path, "Adobe Photoshop 2024")
+    monkeypatch.setattr("client.sidecar.ps_detect._file_version", lambda p: "25.0.0")
+    installs = list_installs(
+        _collectors([ps2024]), progid_map=[("Photoshop.Application.180", ps2024)],
+    )
+    info = detect_with(
+        _collectors([ps2024]), installs=installs,
+        preferred_progid="Photoshop.Application.60",
+    )
+    assert info.path == ps2024, "选的版本没了不能卡住生成"
+    assert info.installs == installs, "清单要带回，设置页才能提示重新选择"
+
+
+def test_手填路径仍最优先_且附带progid(tmp_path, monkeypatch):
+    cs6 = _fake_exe(tmp_path, "Adobe Photoshop CS6 (64 Bit)")
+    ps2024 = _fake_exe(tmp_path, "Adobe Photoshop 2024")
+    monkeypatch.setattr("client.sidecar.ps_detect._file_version", lambda p: "")
+    installs = list_installs(
+        _collectors([cs6, ps2024]),
+        progid_map=[("Photoshop.Application.60", cs6), ("Photoshop.Application.180", ps2024)],
+    )
+    info = detect_with(
+        _collectors([cs6, ps2024]), explicit=cs6, installs=installs,
+        preferred_progid="Photoshop.Application.180",
+    )
+    assert info.path == cs6 and info.source == "config"
+    assert info.progid == "Photoshop.Application.60"

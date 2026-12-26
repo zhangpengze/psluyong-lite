@@ -1,4 +1,4 @@
-"""备份 CLI：`python -m server.backup [--list|--restore|--mirror-images]`。
+"""备份 CLI：`python -m server.backup [--list|--restore|--rehearse-latest|--mirror-images]`。
 
 恢复是全流程里最容易把库搞坏的操作，所以恢复前强制：
     1) 解压后 PRAGMA integrity_check
@@ -15,7 +15,7 @@ import sqlite3
 from pathlib import Path
 
 from .mirror import mirror_images
-from .store import create_backup, db_file_path, list_backups, restore_backup
+from .store import create_backup, db_file_path, list_backups, rehearse_backup, restore_backup
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +29,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--list", action="store_true", help="列出现有备份")
     parser.add_argument("--restore", metavar="FILE", help="恢复指定备份")
     parser.add_argument("--rehearse", action="store_true", help="只校验不落盘")
+    parser.add_argument(
+        "--rehearse-latest",
+        action="store_true",
+        help="在临时隔离目录完整恢复最新备份并输出核心表行数（不碰当前库）",
+    )
     parser.add_argument(
         "--mirror-images",
         nargs="?",
@@ -56,12 +61,24 @@ def main(argv: list[str] | None = None) -> int:
             # 有单张失败就返回非 0，让定时任务的告警能触发
             return 1 if result["failed"] else 0
 
+        if args.rehearse_latest:
+            backups = list_backups(BACKUP_DIR)
+            if not backups:
+                logger.error("没有可用备份，无法执行恢复演练")
+                return 1
+            archive = max(backups, key=lambda path: path.stat().st_mtime_ns)
+            counts = rehearse_backup(archive)
+            print(f"恢复演练通过：{archive.name}（临时隔离目录，当前库未改动）")
+            for table, count in counts.items():
+                print(f"  {table}: {count} 行")
+            return 0
+
         if args.restore:
             restore_backup(Path(args.restore), db_file_path(), rehearse=args.rehearse)
             return 0
 
         create_backup(db_file_path(), BACKUP_DIR, args.keep)
         return 0
-    except (RuntimeError, FileNotFoundError, sqlite3.Error) as e:
+    except (RuntimeError, OSError, EOFError, sqlite3.Error) as e:
         logger.error("%s", e)
         return 1

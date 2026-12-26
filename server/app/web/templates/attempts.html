@@ -1,0 +1,9 @@
+{% macro reliability(a,total) %}
+<details class="reliability">
+  <summary>生成稳定性 · 样本 {{ a.covered if a else 0 }} / {{ total }} 条{% if a and a.covered %} · 重试 {{ a.retries }} 次{% endif %}</summary>
+  {% if a and a.covered %}
+  <div>已记录尝试历史 {{ a.covered }} / {{ total }} 条 · 首次成功 {{ a.first_success }} 条（{{ '%.1f%%'|format(a.first_rate) }}） · 重试后成功 {{ a.recovered }} 条</div>
+  <small>按工作日期归集，仅统计已收到尝试历史的记录。网络补传相同任务不重复计次。</small>
+  {% else %}<div>本期暂无尝试历史，无法计算首次成功率。</div>{% endif %}
+</details>
+{% endmacro %}

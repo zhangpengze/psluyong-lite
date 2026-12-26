@@ -5,7 +5,7 @@
 "改了界面没人想起改文档"，所以这里把手册里"指向具体界面"的那几句，
 逐条对着真实源码校一遍。
 
-这些用例真的抓到过问题：写手册时把主按钮记成「生成」，实际是「生成录用图」；
+这些用例真的抓到过问题：写手册时把主按钮记成「生成」，实际是「生成录用」；
 冷启动失败的提示语里也写错成「生成图片」——两处都是靠下面第 3、5 条揪出来的。
 """
 
@@ -54,7 +54,7 @@ def test_handbook_starts_with_the_real_cause(doc):
 
 def test_primary_button_name_matches_ui(doc):
     ui = _text(RECORD_FORM)
-    for name in ("生成录用图", "取消生成"):
+    for name in ("生成录用", "取消生成"):
         assert name in ui, f"界面里没有「{name}」了，手册要跟着改"
         assert name in doc, f"手册没提「{name}」，员工会找不到这个按钮"
 
@@ -72,7 +72,7 @@ def test_diagnostics_button_name_matches_ui(doc):
 def test_error_messages_name_a_button_that_exists():
     """报错文案里让员工"再点一次「XXX」"时，XXX 必须是界面上真有的按钮。
 
-    冷启动超时那句曾经写的是「生成图片」——员工照着找，界面上只有「生成录用图」。
+    冷启动超时那句曾经写的是「生成图片」——员工照着找，界面上只有「生成录用」。
     这类错字不影响程序运行，所以永远不会被别的用例发现，只能这样校。
     """
     connector = _text(CONNECTOR)
@@ -94,7 +94,7 @@ def test_offline_banner_wording_matches_ui(doc):
 
 def test_progress_phrases_are_all_mentioned(doc):
     """手册说"看状态行卡在哪一步"，那四句阶段文案必须一句不差地列出来"""
-    phases = re.findall(r"return '([^']+)'", _text(EXPORT_TASK))
+    phases = re.findall(r"return '([^']+)'", _text(EXPORT_TASK.with_name("useExportPolling.ts")))
     phases = [p for p in phases if p.startswith("正在")]
     assert len(phases) >= 3, phases
     for phase in phases:
@@ -124,34 +124,34 @@ def test_template_missing_wording_matches_code(doc):
 def test_placeholder_error_wording_matches_code(doc):
     from core import ps_rules
 
-    assert "模板里找不到占位符" in ps_rules.required_miss_message(["a"])
-    assert "模板里找不到占位符" in doc
+    assert "模板里找不到占位文字" in ps_rules.required_miss_message(["a"])
+    assert "模板里找不到占位文字" in doc
 
 
 # ---------- 设置页的分组名 ----------
 
 def test_settings_tab_names_match_ui(doc):
     ui = _text(SETTINGS_PANEL)
-    for name in ("账号", "模板", "生成", "窗口", "高级"):
+    for name in ("连接", "模板", "生成", "窗口", "高级", "关于"):
         assert f"label: '{name}'" in ui, f"设置页没有「{name}」这个分组了"
 
 
 def test_handbook_paths_for_settings_are_real(doc):
-    """手册写"设置 → 高级 → 输出目录"，这三步界面上都得真能走通"""
+    """手册写"设置 → 高级 → 成品保存目录"，这三步界面上都得真能走通"""
     assert "设置 → 高级" in doc or "设置（右上齿轮）→ **高级**" in doc
-    assert "输出目录" in _text(ADVANCED_TAB)
+    assert "成品保存目录" in _text(ADVANCED_TAB)
 
 
-# ---------- 默认输出目录 ----------
+# ---------- 默认成品保存目录 ----------
 
 def test_default_output_dir_claim_is_true(doc):
-    """曾经的错误：把占位符示例 D:\\期刊录用 当成了默认目录"""
+    """曾经的错误：把占位文字示例 D:\\期刊投稿 当成了默认目录"""
     from client.sidecar.config_schema import ClientConfig
 
     default = ClientConfig().output_dir
-    assert "期刊录用" in default
-    assert "文档" in doc and "期刊录用" in doc
-    assert "D:\\期刊录用" not in doc.split("设置 → 高级")[0]
+    assert "期刊投稿" in default
+    assert "文档" in doc and "期刊投稿" in doc
+    assert "D:\\期刊投稿" not in doc.split("设置 → 高级")[0]
 
 
 # ---------- 报障路径 ----------

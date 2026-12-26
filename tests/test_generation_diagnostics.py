@@ -1,0 +1,153 @@
+"""生成异常与投稿业务隔离的关键契约。"""
+
+from __future__ import annotations
+
+from uuid import uuid4
+
+from server.app.models import GenerationEvent, GenerationIssue, Record
+from tests.conftest import API_KEY
+
+AUTH = {"X-API-Key": API_KEY}
+
+
+def payload(**overrides):
+    base = {
+        "event_id": uuid4().hex,
+        "outcome": "faulted",
+        "phase": "render",
+        "error_code": "RENDER.OUTPUT_INVALID",
+        "message": "成品检验失败",
+        "employee_name": "张三",
+        "machine": "PC-1",
+        "template_name": "现代教育",
+    }
+    base.update(overrides)
+    return base
+
+
+def test_issue_event_is_idempotent_and_not_a_record(client, clean_db):
+    event = payload()
+    first = client.post("/api/v1/generation-events", json=event, headers=AUTH)
+    second = client.post("/api/v1/generation-events", json=event, headers=AUTH)
+    assert first.status_code == 201 and second.status_code == 200
+    assert first.get_json()["created"] is True
+    assert second.get_json()["created"] is False
+    with client.application.app_context():
+        assert GenerationEvent.query.count() == 1
+        assert GenerationIssue.query.one().occurrences == 1
+        assert Record.query.count() == 0
+
+
+def test_fault_text_does_not_split_issue_group(client, clean_db):
+    first = payload(message="模板 C:/a/作品.psd 不存在")
+    second = payload(message="模板 D:/b/另一份.psd 不存在")
+    first["event_id"], second["event_id"] = uuid4().hex, uuid4().hex
+    for event in (first, second):
+        assert client.post("/api/v1/generation-events", json=event, headers=AUTH).status_code == 201
+    with client.application.app_context():
+        issue = GenerationIssue.query.one()
+        assert issue.issue_key == "RENDER.OUTPUT_INVALID:render"
+        assert issue.occurrences == 2
+
+
+def test_unknown_payload_and_large_event_are_rejected(client, clean_db):
+    bad = payload(outcome="made-up")
+    assert client.post("/api/v1/generation-events", json=bad, headers=AUTH).status_code == 400
+    bad = payload(error_code="not a code")
+    response = client.post("/api/v1/generation-events", json=bad, headers=AUTH)
+    assert response.status_code == 201
+    assert response.get_json()["data"]["error_code"] == "UNKNOWN"
+
+
+def test_unsuccessful_record_is_rejected_as_business_data(client, clean_db):
+    response = client.post(
+        "/api/v1/records", headers=AUTH,
+        data={"employee_name": "张三", "template_name": "现代教育", "title": "标题",
+              "author": "作者", "status": "failed"},
+    )
+    assert response.status_code == 422
+    with client.application.app_context():
+        assert Record.query.count() == 0
+
+
+def test_diagnostic_page_works_without_business_rows(app, admin_client, clean_db, client):
+    event = payload(phase="open", error_code="TEMPLATE.OPEN_FAILED", message="模板无法打开",
+                    partner_name="媒体代理")
+    assert client.post("/api/v1/generation-events", json=event, headers=AUTH).status_code == 201
+    with app.app_context():
+        assert Record.query.count() == 0
+    page = admin_client.get("/generation-issues").text
+    assert "生成异常" in page and "TEMPLATE.OPEN_FAILED" in page and "媒体代理" in page
+    assert "不计入投稿成果统计" in page
+
+
+def test_issue_status_requires_admin_and_csrf(app, admin_client, admin_csrf, clean_db, client):
+    event = payload(phase="open", error_code="TEMPLATE.OPEN_FAILED")
+    client.post("/api/v1/generation-events", json=event, headers=AUTH)
+    key = "TEMPLATE.OPEN_FAILED:open"
+    assert admin_client.post(f"/generation-issues/{key}/status", data={"status": "fixed"}).status_code == 403
+    assert admin_client.post(
+        f"/generation-issues/{key}/status", data={"status": "fixed"}, headers=admin_csrf
+    ).status_code == 302
+    with app.app_context():
+        assert GenerationIssue.query.filter_by(issue_key=key).one().status == "fixed"
+
+
+def test_replayed_event_can_attach_record_and_fixed_issue_reopens(client, clean_db):
+    event = payload()
+    assert client.post("/api/v1/generation-events", json=event, headers=AUTH).status_code == 201
+    # 先标为已修复，再模拟同一错误发生：状态应回到待分析。
+    key = "RENDER.OUTPUT_INVALID:render"
+    with client.application.app_context():
+        issue = GenerationIssue.query.filter_by(issue_key=key).one()
+        issue.status = "fixed"
+        from server.app.db import db
+        db.session.commit()
+    again = payload()
+    assert client.post("/api/v1/generation-events", json=again, headers=AUTH).status_code == 201
+    with client.application.app_context():
+        assert GenerationIssue.query.filter_by(issue_key=key).one().status == "open"
+
+    # 首次送达没有 record_id，后面重送补出编号时只补关联，不重复计异常。
+    record = client.post("/api/v1/records", data={
+        "employee_name": "张三", "author": "作者", "title": "标题",
+        "template_name": event["template_name"], "journal_name": event["template_name"], "partner_name": "", "status": "success",
+    }, headers=AUTH)
+    assert record.status_code == 201
+    record_id = record.json["data"]["id"]
+    assert client.post("/api/v1/generation-events", json={**event, "record_id": record_id}, headers=AUTH).status_code == 200
+    with client.application.app_context():
+        assert GenerationEvent.query.filter_by(event_id=event["event_id"]).one().record_id == record_id
+
+
+def test_recovery_uses_chronological_order(client, clean_db):
+    from server.app.services.generation_diagnostics import recovery_summary
+
+    base = payload(job_key="f" * 64, employee_name="订单")
+    for index, outcome in enumerate(("succeeded", "faulted")):
+        event = payload(
+            event_id=f"{index + 1:032x}", job_key=base["job_key"], outcome=outcome,
+            started_at=f"2026-02-0{index + 1}T08:00:00+08:00",
+        )
+        assert client.post("/api/v1/generation-events", json=event, headers=AUTH).status_code == 201
+    with client.application.app_context():
+        assert recovery_summary()["recovered"] == 0
+
+
+def test_late_failed_event_inherits_unique_linked_record(client, clean_db):
+    success = payload(job_key="c" * 64, employee_name="晚到", outcome="succeeded")
+    assert client.post("/api/v1/generation-events", json=success, headers=AUTH).status_code == 201
+    record = client.post("/api/v1/records", data={
+        "employee_name": "晚到", "author": "作者", "title": "晚到失败",
+        "template_name": "通知", "journal_name": "通知", "partner_name": "", "status": "success",
+    }, headers=AUTH)
+    assert record.status_code == 201
+    record_id = record.json["data"]["id"]
+    assert client.post("/api/v1/generation-events", json={
+        **success, "record_id": record_id,
+    }, headers=AUTH).status_code == 200
+    late = payload(job_key="c" * 64, employee_name="晚到", outcome="faulted")
+    assert client.post("/api/v1/generation-events", json=late, headers=AUTH).status_code == 201
+    with client.application.app_context():
+        row = GenerationEvent.query.filter_by(event_id=late["event_id"]).one()
+        assert row.record_id == record_id

@@ -25,6 +25,8 @@ services:
       - .env
     environment:
       DATA_DIR: /app/data
+      ARCHIVE_DIR: ${ARCHIVE_DIR:-/app/data/archive}
+      BACKUP_DIR: ${BACKUP_DIR:-/app/data/backups}
       TZ: Asia/Shanghai
     volumes:
       - .:/app

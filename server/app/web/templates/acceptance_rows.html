@@ -1,0 +1,169 @@
+{% macro records(name, title, expected, scoped=false) -%}
+{{ url_for('web.records', start=start, end=end, status='success', partner=name or none,
+           overview_q=keyword if scoped else none,
+           expected=expected, unassigned=1 if name=='' else none, journal_name=title or none, missing_template=1 if title=='' else none) }}
+{%- endmacro %}
+{% macro star(name,kind) -%}
+  {% set on = name in (pinned if kind=='partner' else journals) %}
+  {% set action = ('取消关注' if on else '关注并置顶') if kind=='partner' else ('取消固定' if on else '固定到前列') %}
+  <button type="button" class="ac-star" data-kind="{{ kind }}" data-name="{{ name }}" aria-pressed="{{ 'true' if on else 'false' }}"
+          aria-label="{{ action }} {{ name }}" title="{{ action }} {{ name }}">{{ '★' if on else '☆' }}</button>
+{%- endmacro %}
+{% macro value(n,old) -%}
+  {%- if measure=='delta' -%}{{ '{:+,}'.format(n-old) if n!=old else '0' }}
+  {%- elif measure=='share' -%}{{ '{:.1%}'.format(n/total) if total else '—' }}
+  {%- else -%}{{ '{:,}'.format(n) }}{%- endif -%}
+{%- endmacro %}
+{% macro sort_link(title=none) %}
+  {% set active = by == title %}
+  {% set heading = (title or '未填期刊') if title is not none else sum_label %}
+  {% set up = active and direction == 'desc' %}
+  <div class="ac-sort-wrap">
+  {% if title %}{{ star(title,'journal') }}{% endif %}
+  <a class="ac-sort" href="{{ home(by=title,dir='asc' if up else none,_anchor='ac-details') }}"
+     title="{{ heading }} · 点击按{{ mode_label }}{{ '升序' if up else '降序' }}排列">
+    <span>{{ heading }}</span>{% if active %}<b aria-hidden="true">{{ '↑' if direction=='asc' else '↓' }}</b>{% endif %}
+    {% if title is not none %}<small>{{ value(totals[title],prior_totals[title]) }}{% if measure!='share' %} 个{% endif %}</small>{% endif %}
+  </a>
+  </div>
+{% endmacro %}
+{% macro trend_button(item,name,title) %}
+  {% set caption = (name or '未填合作代理') ~ ' · ' ~ (title or '未填期刊') ~ ' 投稿趋势' %}
+  <button type="button" data-item="{{ item }}" class="ac-trend-button" title="{{ caption }}" aria-label="{{ caption }}" aria-haspopup="dialog">
+    <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3v14h16M5 12l4-6 4 5 4-4"/></svg>
+  </button>
+{% endmacro %}
+{% macro count(row,item) %}
+  {% set name,title = (item,row.name) if journal_view else (row.name,item) %}
+  {% set n = row.counts[item] %}
+  {% set prev = row.prior[item] %}
+  <div class="ac-cell{% if not journal_view and row.ranks[item]>=2 %} ac-rest{% endif %}" data-count="{{ n }}"
+       {% if not journal_view %}style="--weight:{{ (4+35*(n/([peak,4]|max))**0.75)|round(1) }}%"{% endif %}>
+  {% if journal_view %}
+    {% if name %}<a class="ac-partner{% if name|length>10 %} ac-long-name{% endif %}" href="{{ url_for('partners.index',name=name,start=start,end=end,baseline='none') }}">{{ name }}</a>
+    {% else %}<span class="ac-partner">未填代理</span>{% endif %}
+  {% endif %}
+  <a class="ac-count" href="{{ records(name,title,n) }}" aria-haspopup="dialog"
+     aria-label="{{ name or '未填合作代理' }} · {{ title or '未填期刊' }} {{ n }} 个{% if measure!='count' %}，{{ mode_label }} {{ value(n,prev) }}{% endif %}"
+     title="{{ name or '未填合作代理' }} · {{ title or '未填期刊' }} · 本期 {{ n }} 个，{{ baseline }} {{ prev }} 个，查看明细">
+    {% if not journal_view %}<span>{{ title or '未填期刊' }}</span>{% endif %}<b>{{ value(n,prev) }}{% if journal_view and measure!='share' %} 个{% endif %}</b>
+  </a>
+  {{ trend_button(item,name,title) }}
+  </div>
+{% endmacro %}
+{% set mode_label = {'count':'次数','share':'占比','delta':'增减量'}[measure] %}
+{% set sum_label = {'count':'投稿总量','share':'总量占比','delta':'投稿增减'}[measure] %}
+<div class="ac-meta" hidden data-start="{{ start }}" data-end="{{ end }}" data-export="{{ export_url }}"
+     data-today="{{ today }}" data-account="{{ me.id }}" data-notice="{{ notice }}" data-measure="{{ measure }}"
+     data-received="{{ latest|localtime('%Y-%m-%d %H:%M:%S') if latest else '' }}" data-pages="{{ pages }}" data-attention="{{ attention }}"
+     data-by="{{ by if by is not none else '' }}" data-template="{{ 1 if by is not none else 0 }}" data-dir="{{ direction }}">
+</div>
+{% if keyword %}<div class="ac-note">仅统计与「{{ keyword }}」匹配的代理和期刊组合</div>{% endif %}
+{% include "acceptance_metrics.html" %}
+{% if not first_use %}{% include "acceptance_focus.html" %}{% endif %}
+<section class="ac-board" id="ac-details" aria-label="代理与期刊明细">
+{% if not first_use %}
+<div class="ac-detail-head">
+  <h2>{{ '期刊投稿明细' if journal_view else '合作代理投稿明细' }}</h2>
+  <div class="ac-total">
+    <span class="sr-only">{% if keyword %}匹配{% endif %}投稿总量 <strong>{{ '{:,}'.format(total) }}</strong> 个</span>
+    <span class="sr-only">合作代理 <b>{{ '{:,}'.format(partners) }}</b> 家</span>
+  </div>
+  <div class="ac-switches">
+    <nav class="ac-modes ac-layouts" aria-label="展示方式">
+      {% for mode,text in [('journal','按期刊'),('list','按代理'),('matrix','交叉表')] if mode!='matrix' or columns|length<=12 %}
+      <a class="ac-mode" href="{{ home(layout=mode,by=none,dir=none,_anchor='ac-details') }}" {% if layout==mode %}aria-current="true"{% endif %}>{{ text }}</a>
+      {% endfor %}
+    </nav>
+    <nav class="ac-modes ac-measures" aria-label="数据展示">
+    {% for key,text in [('count','次数'),('share','占比'),('delta','增减量')] %}
+      <a href="{{ home(measure=key if key!='count' else none,_anchor='ac-details') }}" {% if measure==key %}aria-current="true"{% endif %}>{{ text }}</a>
+    {% endfor %}
+    </nav>
+  </div>
+  {% if journal_view and rows %}<div class="ac-mobile-sort">{{ sort_link() }}</div>{% endif %}
+</div>
+{% if not insight.reason and measure=='count' %}
+<div class="ac-note">明细按工作日期统计，增减量与前一个等长区间的完整工作日比较。</div>
+{% endif %}
+{% if measure!='count' %}
+<div class="ac-note">{% if measure=='share' %}占本期全部匹配投稿总量的比例，按投稿量排序{% else %}本期减去{{ baseline }}（{{ stats.prior_start }}{% if start!=end %} 至 {{ stats.prior_end }}{% endif %}）。合计包含{{ baseline }}全部匹配投稿，明细只列本期有投稿的组合{% if ongoing %} · 今日进行中，{{ baseline }}含全天{% endif %}{% endif %} · 导出为本期投稿量</div>
+{% endif %}
+{% endif %}
+{% if first_use %}
+  {% include "first_use.html" %}
+{% elif not rows %}
+  <div class="empty">
+    {% if keyword %}没有匹配的代理或期刊。<a href="{{ home(q=none) }}">清除搜索</a>
+    {% else %}本期暂无生成成功的录用记录。<a href="{{ url_for('web.records',start=start,end=end,overview_q=keyword or none) }}">查看录用记录</a>{% endif %}
+  </div>
+{% else %}
+{% if not journal_view %}
+<details class="ac-columns {{ 'ac-group-only' if matrix }}">
+  <summary>期刊合计与排序（{{ columns|length }}）　{{ (by or '未填期刊') if by is not none else sum_label }}{{ '升序' if direction=='asc' else '降序' }}</summary>
+  <div>{{ sort_link() }}{% for t in columns %}{{ sort_link(t) }}{% endfor %}</div>
+</details>
+{% endif %}
+<div class="ac-scroll" data-columns="{{ columns|length }}" data-fixed="{{ columns|select('in',journals)|list|length }}">
+<table class="ac-table {{ 'ac-journals' if journal_view else 'ac-matrix' if matrix else 'ac-list' }}">
+  <caption class="sr-only">{{ '各期刊投稿总量与代理明细' if journal_view else '各代理投稿总量与期刊明细' }}</caption>
+  <thead><tr>
+    <th scope="col">{{ '所属期刊' if journal_view else '合作代理' }}</th>
+    <th scope="col" {% if by is none %}aria-sort="{{ direction }}ending"{% endif %}>{{ sort_link() }}<small>{{ '近 7 天' if start==end else '本期' }}趋势</small></th>
+    {% if journal_view %}
+    <th scope="col" title="有投稿的已命名代理，按统计别名合并">代理数</th>
+    <th scope="col">合作代理及投稿{{ mode_label }}</th>
+    {% elif matrix %}{% for title in columns %}
+    <th scope="col" {% if by==title %}aria-sort="{{ direction }}ending"{% endif %}>{{ sort_link(title) }}</th>
+    {% endfor %}{% else %}<th scope="col">所属期刊及投稿{{ mode_label }}</th>{% endif %}
+  </tr></thead>
+  <tbody>
+    {% for row in rows %}
+    {% set name=row.name or ('未填期刊' if journal_view else '未填合作代理') %}
+    {% set kind='journal' if journal_view else 'partner' %}
+    <tr data-{{ kind }}="{{ row.name }}" data-history='{{ row.history|tojson }}' data-other='{{ row.other|tojson }}'
+        data-count="{{ row.total }}" {% if not row.name %}class="ac-missing"{% endif %}>
+      <th scope="row">
+        {% if row.name %}
+        {% set profile = url_for('templates.index',name=name,range='custom',start=start,end=end,baseline='none') if journal_view else url_for('partners.index',name=name,start=start,end=end,baseline='none') %}
+        <div class="ac-name">{{ star(name,kind) }}<a class="ac-identity" title="{{ name }}" href="{{ profile }}">{{ name }}</a></div>
+        {% else %}<span>{{ name }}</span>{% endif %}
+      </th>
+      <td class="ac-sum"><div>
+        <button type="button" class="ac-row-trend" aria-haspopup="dialog" title="{{ name }} 投稿趋势" aria-label="{{ name }} 投稿趋势">
+          <svg viewBox="0 0 110 36" preserveAspectRatio="none" aria-hidden="true"></svg>
+        </button>
+        <a href="{{ records(none if journal_view else row.name,row.name if journal_view else none,row.total,row.scoped) }}" aria-haspopup="dialog" aria-label="{{ name }} 合计 {{ row.total }} 个{% if measure!='count' %}，{{ mode_label }} {{ value(row.total,row.previous) }}{% endif %}">{{ value(row.total,row.previous) }}</a>
+        {% if row.more %}
+        {% set rest = ('其余 ' ~ '{:,}'.format(row.remainder) ~ ' 个') if measure=='count' else ('另 ' ~ (row.ordered|length-2) ~ ' 种') %}
+        <button type="button" class="ac-more" aria-expanded="false" aria-label="{{ name }} {{ rest }}" data-label="{{ rest }} ﹀">{{ rest }} ﹀</button>
+        {% endif %}
+      </div></td>
+      {% if journal_view %}<td class="ac-partners">{{ row.named }} 家</td>{% endif %}
+      {% if matrix %}
+        {% for title in columns %}
+          {% if title in row.ranks %}
+          <td class="{{ 'ac-other' if row.ranks[title]>=2 }}" style="order:{{ row.ranks[title] }}">{{ count(row,title) }}</td>
+          {% else %}<td class="ac-zero" aria-label="本期无投稿">—</td>{% endif %}
+        {% endfor %}
+      {% else %}
+        <td class="ac-items"><div>{% for item in row.ordered %}{{ count(row,item) }}{% endfor %}</div></td>
+      {% endif %}
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+<div class="ac-bottom">
+  {% if not journal_view and peak>1 and measure!='delta' %}<span class="ac-scale">少{% for step in [0,0.25,0.5,0.75,1] %}<i style="--weight:{{ (4+35*(step*peak/([peak,4]|max))**0.75)|round(1) }}%"></i>{% endfor %}多 · 最高 {{ '{:,}'.format(peak) }} 个</span>{% endif %}
+  {% if matrix %}<span class="ac-sort-hint">横线表示本期无投稿{% if measure=='delta' %}，0 表示持平{% endif %}</span>{% endif %}
+  {% if pages>1 %}<nav aria-label="{{ '期刊' if journal_view else '代理' }}分页">
+    {% if page>1 %}<a href="{{ home(page=page-1,_anchor='ac-details') }}">上一页</a>{% endif %}
+    {{ page }} / {{ pages }}
+    {% if page<pages %}<a href="{{ home(page=page+1,_anchor='ac-details') }}">下一页</a>{% endif %}
+  </nav>{% endif %}
+</div>
+{% if latest %}<noscript>本次筛选最近成功入库时间 {{ latest|localtime('%Y-%m-%d %H:%M:%S') }}</noscript>{% endif %}
+{% endif %}
+</section>
+{% include "acceptance_summary.html" %}

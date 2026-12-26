@@ -1,33 +1,28 @@
 <script setup lang="ts">
+import { sampleFilename } from '../../utils/outputPreview'
 import { computed } from 'vue'
 import type { ClientConfig } from '../../api/sidecar'
 
-/** 设置 · 生成分组：JPG 质量 / 命名规则 / 生成后清空 / 合作伙伴名单 */
+/** 设置 · 生成分组：JPG 质量 / 命名规则 / 生成后清空 */
 const props = defineProps<{
   form: ClientConfig
 }>()
-/** 名单用「一行一个」的文本框维护（内容归 SettingsPanel：保存与 dirty 判定都要它） */
-const partnersText = defineModel<string>('partnersText', { required: true })
-
-/** 图片命名：只留两个选项，示例跟着选中的那个走，比两张各自带例子的卡片省 70px */
 const FILENAME_OPTIONS = [
-  { value: 'author', label: '作者姓名', sample: '李四.jpg' },
-  { value: 'author_title', label: '作者 + 标题', sample: '李四_基于深度学习的图像分割方法研究.jpg' },
+  { value: 'author', label: '作者姓名' },
+  { value: 'author_title', label: '作者 + 标题' },
 ] as const
-
-const filenameSample = computed(
-  () => FILENAME_OPTIONS.find((o) => o.value === props.form.filename_rule)?.sample ?? FILENAME_OPTIONS[0].sample,
-)
+const filenameSample = computed(() => sampleFilename(props.form.filename_rule))
 </script>
 
 <template>
   <div class="field">
     <label for="generate-quality">JPG 质量（1-12）</label>
     <div class="slider-row">
-      <input id="generate-quality" v-model.number="form.jpg_quality" type="range" min="1" max="12" step="1" aria-label="JPG 质量（1-12）" />
+      <input id="generate-quality" v-model.number="form.jpg_quality" type="range" min="1" max="12" step="1"
+        :style="{ '--level': ((form.jpg_quality - 1) / 11) * 100 + '%' }" aria-label="JPG 质量（1-12）" />
       <span class="range-val">{{ form.jpg_quality }}</span>
     </div>
-    <div class="hint">数字越大越清晰、文件也越大；10 以上肉眼差别不大</div>
+    <div class="hint">质量越高，文件越大。</div>
   </div>
   <div class="field">
     <label id="generate-filename-label">图片命名</label>
@@ -37,25 +32,23 @@ const filenameSample = computed(
         :key="opt.value"
         class="range-chip"
         :class="{ active: form.filename_rule === opt.value }"
+        :aria-pressed="form.filename_rule === opt.value"
         @click="form.filename_rule = opt.value"
       >
         {{ opt.label }}
       </button>
     </div>
-    <div class="hint">例如 <span class="mono">{{ filenameSample }}</span>；同名图片自动加 (2)、(3)，不覆盖已生成的图</div>
+    <div class="settings-preview"><strong>文件名预览</strong><code>{{ filenameSample }}</code><small>同名时保留原图，新图自动编号</small><code>{{ filenameSample.replace('.jpg', '(2).jpg') }}</code><small>编号从 2 开始递增。</small></div>
   </div>
   <div class="field">
-    <label>生成后清空表单</label>
-    <label class="switch">
-      <input v-model="form.auto_clear" type="checkbox" aria-label="生成后清空表单" />
-      <span class="sw" />
-      <span>{{ form.auto_clear ? '开' : '关' }}</span>
-    </label>
-    <div class="hint">开：生成成功后自动清空作者和标题，方便连续录入；关：保留内容便于修改重试</div>
-  </div>
-  <div class="field">
-    <label for="generate-partners">合作伙伴名单（一行一个）</label>
-    <textarea id="generate-partners" v-model="partnersText" rows="4" placeholder="华东出版社&#10;南方文化" aria-label="合作伙伴名单（一行一个）" />
-    <div class="hint">录用页的合作伙伴从这里选，按需要自己增删，保存后生效</div>
+    <div class="setting-head">
+      <span class="field-label" id="generate-clear-label">生成成功后清空作者和标题</span>
+      <label class="switch">
+        <input v-model="form.auto_clear" type="checkbox" aria-labelledby="generate-clear-label" />
+        <span class="sw" />
+        <span class="switch-state">{{ form.auto_clear ? '开' : '关' }}</span>
+      </label>
+    </div>
+    <div class="hint">{{ form.auto_clear ? '期刊和合作代理将保留。' : '生成成功后保留全部录入内容。' }}</div>
   </div>
 </template>

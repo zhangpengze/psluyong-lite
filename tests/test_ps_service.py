@@ -47,11 +47,17 @@ class FakeConnector:
         self.dialog_modes: list[int] = []
         self.close_error: Exception | None = None
 
-    def connect(self, ps_path: str) -> None:
+    def connect(self, ps_path: str, progid: str = "") -> None:
         self.connect_paths.append(ps_path)
+        self.connect_progids = getattr(self, "connect_progids", [])
+        self.connect_progids.append(progid)
         if self.connect_error is not None:
             raise self.connect_error
         self.app = object()
+
+    def disconnect(self):
+        self.app = None
+        self.disconnected = True
 
     def open_document(self, path):
         if self.open_error is not None:
@@ -94,11 +100,11 @@ class FakeLayerSet:
 class FakeDoc:
     """假 PS 文档：SaveAs 行为可脚本化（写盘 / 不写 / 抛错）"""
 
-    def __init__(self, layers=(), width=800, height=600, fonts=("SourceHanSansSC-Regular",), mode=3, bits=8):
+    def __init__(self, layers=(), width=800, height=600, fonts=("SourceHanSansSC-Regular",), mode=2, bits=8):
         self.Layers = list(layers)
         self.Width = width
         self.Height = height
-        # 导出前体检要读的两个属性（3 = psRGB）
+        # Photoshop COM 对象库中 2 = psRGB，3 = psCMYK
         self.Mode = mode
         self._bits = bits
         self.mode_changes: list[int] = []
@@ -190,7 +196,7 @@ def test_connect_com_error_hresult_exact_translation():
     fake.connect_error = _com_error(-2147221005)
     ok, msg = svc.connect("")
     assert ok is False
-    assert msg == "Photoshop 未运行，请先启动 Photoshop 再点执行"
+    assert msg == "Photoshop 未运行，请先启动 Photoshop 再点「生成录用」"
 
 
 def test_connect_com_error_keyword_translation():
@@ -218,6 +224,22 @@ def test_hresult_table_other_entries_translated():
         "Photoshop 操作失败或超时，请重试；若反复出现请重启 Photoshop"
     )
     assert svc._format_com_error(_com_error(-2147024784)) == "磁盘空间已满，请清理磁盘空间后重试"
+
+
+def test_configuration_error_precedes_generic_access_denied_message():
+    """CS6 的自动化实例会以 0x80070005 返回，同时窗口标题/描述是“配置错误”。
+
+    这类失败不是文件权限问题，不能把员工引去关闭占用程序或提权。
+    """
+    svc, _ = new_service()
+    message = svc._format_com_error(_com_error(-2147024891, "配置错误"))
+    assert "Photoshop 配置错误" in message
+    assert "管理员身份运行" not in message
+
+    ordinary_access_denied = svc._format_com_error(_com_error(-2147024891))
+    assert "Windows 拒绝访问 Photoshop" in ordinary_access_denied
+    assert "配置错误" in ordinary_access_denied
+    assert "占用程序" not in ordinary_access_denied
 
 
 def test_keyword_rule_具体场景先于通用场景():
@@ -317,6 +339,7 @@ def test_disconnect_clears_state_even_if_close_fails():
     fake.close_error = RuntimeError("gone")
     fake.app = object()
     svc.disconnect()
+    assert fake.disconnected
     assert svc._current_document is None
     assert svc.is_connected() is False
 
@@ -421,6 +444,29 @@ def test_apply_replacements_no_document():
     assert err == "没有打开的文档"
 
 
+def test_apply_replacements_keeps_original_cr_linebreaks():
+    """真实录用模板是多行整段文字（手动换行 \\r）。替换只准改占位词，
+    整段写回时把 \\r 换成 \\n 会让 PS 重排全文分行——排版就变了。"""
+    svc, _ = new_service()
+    layer = FakeLayer(
+        name="正文",
+        text="姓名同志：\r您撰写的文章《草莓种植》\r经专家评审，决定录用。",
+    )
+    svc._current_document = FakeDoc([layer])
+
+    ok, _, err = svc.apply_text_replacements(
+        [
+            {"find": "姓名", "replace": "李测试", "regex": False, "match_mode": "包含"},
+            {"find": "草莓种植", "replace": "大棚温湿度调控技术研究", "regex": False, "match_mode": "包含"},
+        ]
+    )
+    assert ok is True and err == ""
+    assert layer.TextItem.Contents == (
+        "李测试同志：\r您撰写的文章《大棚温湿度调控技术研究》\r经专家评审，决定录用。"
+    )
+    assert "\n" not in layer.TextItem.Contents
+
+
 # ========== 零匹配与警告治理 ==========
 
 def test_zero_match_returns_failure_not_fake_success():
@@ -454,7 +500,7 @@ def test_empty_find_rule_skipped_without_unmatched_warning():
 
 
 def test_missing_placeholder_fails_the_whole_generation():
-    """只缺一个占位符（比如标题被删）以前是 success —— 导出一张没标题的录用通知。
+    """只缺一个占位符（比如标题被删）以前是 success —— 导出一张没标题的录用图。
 
     这是本组里最隐蔽的一条：图能生成、记录也上报成功，员工看到"完成"就走了，
     错误要等作者拿到证书才发现。失败一条最多重试一次，代价小得多。
@@ -572,7 +618,7 @@ def test_invalid_regex_on_layer_with_unknown_name():
 
 # ========== 替换后的告警（字体/画布） ==========
 
-def test_font_list_unavailable_downgrades_to_warning():
+def test_font_list_unavailable_with_paragraph_does_not_warn():
     svc, _ = new_service()
 
     class NoFontsDoc:
@@ -586,14 +632,15 @@ def test_font_list_unavailable_downgrades_to_warning():
             raise AttributeError("fonts unavailable")
 
     layer = FakeLayer(name="正文", text="作者：{{作者}}")
+    layer.TextItem.Kind = 2
     doc = NoFontsDoc([layer])
     svc._current_document = doc
 
     ok, _, _ = svc.apply_text_replacements(
         [{"find": "{{作者}}", "replace": "李四", "regex": False, "match_mode": "包含"}]
     )
-    assert ok is True, "取不到字体表只降级为告警，不能阻断生成"
-    assert "字体可用性未验证，请打开成品图确认" in svc.last_replacement_warnings
+    assert ok is True
+    assert svc.last_replacement_warnings == []
 
 
 def test_font_missing_and_overflow_warnings():
@@ -615,10 +662,10 @@ def test_font_missing_and_overflow_warnings():
     warns = svc.last_replacement_warnings
     assert any("图层「标题」字体不可用" in w for w in warns)
     assert any("图层「长文」文本超出画布" in w for w in warns)
-    assert any("图层「段落」段落框内部溢出未验证" in w for w in warns)
+    assert len(warns) == 2
 
 
-def test_font_property_error_and_bounds_error_warn_not_raise():
+def test_unreadable_font_and_bounds_do_not_warn_or_block():
     svc, _ = new_service()
 
     class BadFontItem:
@@ -648,9 +695,7 @@ def test_font_property_error_and_bounds_error_warn_not_raise():
         [{"find": "{{作者}}", "replace": "李四", "regex": False, "match_mode": "包含"}]
     )
     assert ok is True
-    warns = svc.last_replacement_warnings
-    assert any("字体未验证" in w for w in warns), "字体属性炸了要有告警"
-    assert any("文本边界未验证" in w for w in warns), "边界读不出要有告警"
+    assert svc.last_replacement_warnings == []
 
 
 def test_layer_without_text_item_is_skipped_not_crash():
@@ -724,48 +769,69 @@ def test_apply_unknown_exception_returned_as_failure():
 
 # ========== 导出：真实落盘校验 ==========
 
-def _patch_dispatch(monkeypatch, recorded: list):
-    def dispatch(progid):
-        recorded.append(progid)
-        return SimpleNamespace()
+class FakeJsxApp:
+    """假 PS Application：DoJavaScript 行为可脚本化（写盘 / 不写 / 抛错）。
 
-    monkeypatch.setattr("win32com.client.Dispatch", dispatch)
+    导出走 JSX（Save for Web），不再 Dispatch SaveOptions 辅助 COM 类——
+    那些类在安全软件环境会 0x80080005 起不来。这里按脚本里的目标路径写盘。
+    """
+
+    def __init__(self, doc=None):
+        self.ActiveDocument = doc if doc is not None else FakeDoc()
+        self.scripts: list[str] = []
+        self.behavior = "write"  # write / noop / empty / 异常实例 / 返回值
+        self.result = "psluyong-export-ok"
+
+    def DoJavaScript(self, code: str):
+        self.scripts.append(code)
+        import re as _re
+
+        match = _re.search(r'new File\("([^"]+)"\)', code)
+        target = Path(match.group(1)) if match else None
+        if self.behavior == "write" and target is not None:
+            target.write_bytes(b"IMG")
+        elif self.behavior == "empty" and target is not None:
+            target.write_bytes(b"")
+        elif isinstance(self.behavior, Exception):
+            raise self.behavior
+        return self.result
 
 
-def test_export_jpg_success_writes_real_file(tmp_path, monkeypatch):
-    svc, _ = new_service()
+def _svc_with_app(doc=None):
+    svc, fake = new_service()
+    app = FakeJsxApp(doc)
+    fake.app = app
+    svc._current_document = doc if doc is not None else FakeDoc()
+    return svc, app
+
+
+def test_export_jpg_success_writes_real_file(tmp_path):
+    svc, app = _svc_with_app()
     out = tmp_path / "out.jpg"
-    doc = FakeDoc()
-    svc._current_document = doc
-    recorded: list = []
-    _patch_dispatch(monkeypatch, recorded)
 
     ok, msg = svc.export_document(out, "JPG", quality=8)
     assert (ok, msg) == (True, "")
-    assert recorded == ["Photoshop.JPEGSaveOptions"]
-    assert doc.saved[0][0] == str(out) and doc.saved[0][2] is True
-    assert doc.saved[0][1].Quality == 8, "画质参数必须传给 SaveOptions"
+    assert len(app.scripts) == 1
+    assert "SaveDocumentType.JPEG" in app.scripts[0]
+    assert "opts.quality = 66;" in app.scripts[0], "8/12 档画质必须换算成 Save for Web 百分比"
+    assert str(out).replace("\\", "/") in app.scripts[0]
     assert out.read_bytes() == b"IMG", "导出后文件必须真实落盘"
 
 
 @pytest.mark.parametrize(
-    "fmt, progid",
+    "fmt, doc_type",
     [
-        ("JPEG", "Photoshop.JPEGSaveOptions"),
-        ("PNG", "Photoshop.PNGSaveOptions"),
-        ("PSD", "Photoshop.PhotoshopSaveOptions"),
-        ("TIF", "Photoshop.TiffSaveOptions"),
+        ("JPEG", "SaveDocumentType.JPEG"),
+        ("PNG", "SaveDocumentType.PNG-24"),
+        ("GIF", "SaveDocumentType.COMPUSERVEGIF"),
     ],
 )
-def test_export_format_dispatch_mapping(tmp_path, monkeypatch, fmt, progid):
-    svc, _ = new_service()
-    svc._current_document = FakeDoc()
-    recorded: list = []
-    _patch_dispatch(monkeypatch, recorded)
+def test_export_format_jsx_mapping(tmp_path, fmt, doc_type):
+    svc, app = _svc_with_app()
 
     ok, msg = svc.export_document(tmp_path / f"o.{fmt.lower()}", fmt)
     assert (ok, msg) == (True, "")
-    assert recorded == [progid]
+    assert doc_type in app.scripts[0]
 
 
 def test_export_no_document():
@@ -776,19 +842,15 @@ def test_export_no_document():
 
 
 def test_export_unsupported_format():
-    svc, _ = new_service()
-    svc._current_document = FakeDoc()
-    ok, msg = svc.export_document(Path("x.gif"), "GIF")
-    assert ok is False and msg == "不支持的输出格式: GIF"
+    svc, _app = _svc_with_app()
+    ok, msg = svc.export_document(Path("x.psd"), "PSD")
+    assert ok is False and msg == "不支持的输出格式: PSD"
 
 
-def test_export_fake_success_detected_when_file_not_written(tmp_path, monkeypatch):
-    """假成功防线：COM SaveAs 返回了但文件没落盘 → 必须判失败"""
-    svc, _ = new_service()
-    doc = FakeDoc()
-    doc.save_behavior = "noop"
-    svc._current_document = doc
-    _patch_dispatch(monkeypatch, [])
+def test_export_fake_success_detected_when_file_not_written(tmp_path):
+    """假成功防线：JSX 返回成功但文件没落盘 → 必须判失败"""
+    svc, app = _svc_with_app()
+    app.behavior = "noop"
 
     out = tmp_path / "ghost.jpg"
     ok, msg = svc.export_document(out, "JPG")
@@ -796,36 +858,27 @@ def test_export_fake_success_detected_when_file_not_written(tmp_path, monkeypatc
     assert "导出文件未生成" in msg and str(out) in msg
 
 
-def test_export_empty_file_treated_as_failure(tmp_path, monkeypatch):
-    svc, _ = new_service()
-    doc = FakeDoc()
-    doc.save_behavior = "empty"
-    svc._current_document = doc
-    _patch_dispatch(monkeypatch, [])
+def test_export_empty_file_treated_as_failure(tmp_path):
+    svc, app = _svc_with_app()
+    app.behavior = "empty"
 
     ok, msg = svc.export_document(tmp_path / "zero.jpg", "JPG")
     assert ok is False and "导出文件未生成" in msg
 
 
-def test_export_file_not_found_path_message(tmp_path, monkeypatch):
-    svc, _ = new_service()
-    doc = FakeDoc()
-    doc.save_behavior = FileNotFoundError("输出目录没了")
-    svc._current_document = doc
-    _patch_dispatch(monkeypatch, [])
+def test_export_file_not_found_path_message(tmp_path):
+    svc, app = _svc_with_app()
+    app.behavior = FileNotFoundError("输出目录没了")
 
     ok, msg = svc.export_document(tmp_path / "o.jpg", "JPG")
     assert ok is False and msg == "输出路径不存在: 输出目录没了"
 
 
-def test_export_com_error_message_includes_target_path(tmp_path, monkeypatch):
+def test_export_com_error_message_includes_target_path(tmp_path):
     """通用翻译（如「文件不存在」）不说是哪个文件，员工永远想不到是
     输出目录填错了——所以导出失败文案必须带目标路径。"""
-    svc, _ = new_service()
-    doc = FakeDoc()
-    doc.save_behavior = _com_error(-2147024894)
-    svc._current_document = doc
-    _patch_dispatch(monkeypatch, [])
+    svc, app = _svc_with_app()
+    app.behavior = _com_error(-2147024894)
 
     out = tmp_path / "李四_标题.jpg"
     ok, msg = svc.export_document(out, "JPG")
@@ -834,12 +887,9 @@ def test_export_com_error_message_includes_target_path(tmp_path, monkeypatch):
     assert f"（目标: {out}）" in msg
 
 
-def test_export_generic_error_includes_target_path(tmp_path, monkeypatch):
-    svc, _ = new_service()
-    doc = FakeDoc()
-    doc.save_behavior = RuntimeError("disk on fire")
-    svc._current_document = doc
-    _patch_dispatch(monkeypatch, [])
+def test_export_generic_error_includes_target_path(tmp_path):
+    svc, app = _svc_with_app()
+    app.behavior = RuntimeError("disk on fire")
 
     out = tmp_path / "o.jpg"
     ok, msg = svc.export_document(out, "JPG")
@@ -912,7 +962,7 @@ def test_prepare_for_export_without_document_fails():
 
 def test_prepare_for_export_leaves_rgb8_untouched():
     svc, _ = new_service()
-    doc = FakeDoc(mode=3, bits=8)
+    doc = FakeDoc(mode=2, bits=8)
     svc._current_document = doc
 
     ok, warnings = svc.prepare_for_export()
@@ -922,33 +972,34 @@ def test_prepare_for_export_leaves_rgb8_untouched():
     assert doc.BitsPerChannel == 8
 
 
-def test_prepare_for_export_converts_cmyk_to_rgb():
-    """CMYK 直接导 JPG 会偏色：转过去并明确告诉员工颜色可能有差异"""
+def test_prepare_for_export_warns_cmyk_without_touching_document():
+    """模板不动：CMYK 只提示，不再 ChangeMode——转换会改图层/文本渲染，
+    员工看到的就是"打开模板排版变了"。成品由 Save for Web 按显示效果渲染。"""
     svc, _ = new_service()
-    doc = FakeDoc(mode=4, bits=8)
+    doc = FakeDoc(mode=3, bits=8)
     svc._current_document = doc
 
     ok, warnings = svc.prepare_for_export()
 
     assert ok is True
-    assert doc.mode_changes == [3], "3 = psRGB"
+    assert doc.mode_changes == [], "绝不能再转换文档色彩模式"
     assert any("RGB" in w and "差异" in w for w in warnings)
 
 
-def test_prepare_for_export_downsamples_16bit():
+def test_prepare_for_export_warns_16bit_without_downsampling():
     svc, _ = new_service()
-    doc = FakeDoc(mode=3, bits=16)
+    doc = FakeDoc(mode=2, bits=16)
     svc._current_document = doc
 
     ok, warnings = svc.prepare_for_export()
 
     assert ok is True
-    assert doc.BitsPerChannel == 8
+    assert doc.BitsPerChannel == 16, "文档位深必须保持原样"
     assert any("16 bit" in w for w in warnings)
 
 
-def test_prepare_for_export_conversion_failure_warns_but_continues():
-    """转不了也不能让整单生不出来：给一张略偏色的图，好过一张都没有"""
+def test_prepare_for_export_unreadable_mode_does_not_block():
+    """属性读不到就少一条提示，绝不能把整单挡住"""
     svc, _ = new_service()
     doc = FakeDoc(mode=4, bits=16)
     doc.change_mode_error = RuntimeError("文档被锁")
@@ -958,4 +1009,4 @@ def test_prepare_for_export_conversion_failure_warns_but_continues():
 
     assert ok is True
     assert len(warnings) == 2
-    assert any("转换失败" in w for w in warnings)
+    assert doc.mode_changes == []

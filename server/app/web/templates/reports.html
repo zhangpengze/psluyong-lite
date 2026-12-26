@@ -1,77 +1,99 @@
 {% extends "base.html" %}
+{% from "report_macros.html" import trend %}
 {% set active = 'reports' %}
-{% block title %}每日日报{% endblock %}
-
+{% block title %}{{ label }} · {{ start }}{% endblock %}
 {% block content %}
-<div id="reports-root">
-<div class="page-head">
+{% set span = start|string ~ (' 至 ' ~ end if start!=end else '') %}
+{% set stamp = '截至 ' ~ now.strftime('%Y-%m-%d %H:%M') if live else '归档于 ' ~ (report.updated|localtime('%Y-%m-%d %H:%M')) %}
+{% set filename = label ~ '_' ~ start ~ ('_' ~ end if start!=end else '') ~ '_' ~ source ~ ('_v' ~ selected_id if not live and selected_id else '') %}
+{% set has_data = data.total or data.partners or (data.months and data.months|sum(attribute='count')) %}
+<div id="reports-root" data-filename="{{ filename }}">
+{% include "report_nav.html" %}
+{% include 'period.html' %}
+<div class="rp-brand"><img id="rp-icon" src="{{ brand.icon_url }}" alt="" width="25" height="25"><span id="rp-company">{{ brand.company }}</span></div>
+<div class="rp-heading">
   <div>
-    <h1>每日日报</h1>
-    <div class="sub">
-      每天 {{ report_schedule }} 推送当日快报，次日 {{ final_schedule }} 自动核对并补推「终版」
-      （{{ report_schedule }} 之后补录的记录在终版里）· 这里可回看历史
+    <h1 id="rp-title">{{ label }} · {{ span }}</h1>
+    <div class="sub" id="rp-stamp">{{ source }}版{% if not live and selected_id %} #{{ selected_id }}{% endif %} · {{ stamp }}{% if live and end==today %} · 进行中{% endif %}{% if not report and kind!='custom' and not day %} · 尚未归档{% endif %}</div>
+  </div>
+  <div class="rp-actions rp-screen">
+    <a class="btn ghost" href="{{ url_for('web.records', start=start, end=end) }}">录用记录</a>
+    <button type="button" class="btn" id="copy-report"{% if not has_data %} disabled aria-disabled="true" title="当前区间没有可复制的数据"{% endif %}>复制摘要</button>
+    <details class="report-download">
+      <summary class="btn ghost">导出与打印 ▾</summary>
+      <div><strong>{{ source }}版 · {{ span }}</strong>
+    <a class="btn ghost" href="{{ download }}">导出 Excel</a>
+    <button type="button" class="btn ghost" id="rp-image"{% if not has_data %} disabled aria-disabled="true" title="当前区间没有可导出的数据"{% endif %}>摘要图片</button>
+    <button type="button" class="btn ghost" id="rp-pdf"{% if not has_data %} disabled aria-disabled="true" title="当前区间没有可导出的数据"{% endif %}>摘要 PDF</button>
+    <button type="button" class="btn ghost" id="rp-print"{% if not has_data %} disabled aria-disabled="true" title="当前区间没有可打印的数据"{% endif %}>打印</button>
+  <a href="{{ url(kind,start,end,download='csv',**links) }}">导出{{ source }}统计 CSV</a>
+      <small>{{ '按导出时的实时数据取数' if live else '保留所选存档版本' }}</small></div>
+    </details>
+  </div>
+</div>
+<div class="report-context rp-screen">
+  <span>对照期 {{ data.previous }} 至 {{ previous_end }}</span>
+  <span>含未填代理 {{ data.unassigned }} 个</span>
+  <span>尝试历史覆盖 {{ data.attempts.covered if data.attempts else 0 }} / {{ data.total }} 条</span>
+  {% if sync_count %}<a href="{{ url_for('web.data_health') }}">当前 {{ sync_count }} 台设备待核对 · 队列未计入</a>{% endif %}
+</div>
+<div class="rp-stats">
+  {% for name,n,status,unit in [('有效投稿',data.success,'success','个'),('合作代理',counts[0],none,'家'),('期刊数量',counts[1],none,'种'),('未填代理',data.unassigned,none,'个')] %}
+  <div class="kpi">
+    <div class="label">{{ name }}</div>
+    <div class="value">{% if status is not none and n %}<a href="{{ url_for('web.records', start=start, end=end, status=status or none) }}" aria-label="{{ name }} {{ n }} {{ unit }}，查看实时记录">{{ n }}<span class="unit">{{ unit }}</span></a>{% else %}{{ n }}{% if n != "—" %}<span class="unit">{{ unit }}</span>{% endif %}{% endif %}</div>
+  </div>
+  {% endfor %}
+</div>
+<div class="rp-summary card">
+  <h2>本期摘要<span class="card-meta" id="rp-compare">{{ '上周同日' if day else '上期' }} {{ data.previous }}{% if data.previous != previous_end|string %} 至 {{ previous_end }}{% endif %}{% if end==today %} · 按日期对比，上期含全天{% endif %}</span></h2>
+  {% from 'attempts.html' import reliability %}
+  <div id="rp-lines">{% for line in summary %}<p>{{ line }}</p>{% endfor %}</div>
+  {% if not data.total %}<div class="sub">可切换日期查看其他周期，或在客户端生成录用并同步后刷新。</div>{% endif %}
+  {{ reliability(data.attempts, data.total) }}
+  <div class="sub">软件运行异常已独立记录，不计入本期投稿数据。{% if me.is_admin %}<a href="{{ url_for('web.generation_issues') }}">查看生成异常 →</a>{% endif %}</div>
+  {% if changes %}<div class="rp-change">版本差异 · {{ changes|join('，') }}
+    <a class="rp-screen" href="{{ url(kind,start,live=0 if live else 1,version=selected_id if live else none) }}">查看{{ '归档' if live else '实时' }}版</a></div>{% endif %}
+  {% if not live %}<div class="sub">本页数字与导出均取自所选存档。点击数字查看的是当前记录，可能与存档不同。</div>{% endif %}
+  {% if alerts or sync_count or reminders %}
+    <div class="rp-flags">
+      <strong>重点关注</strong>
+      {% for text,href in alerts %}<a href="{{ href }}">{{ text }}</a>{% endfor %}
+      {% if sync_count %}<a href="{{ url_for('web.data_health') }}">当前有 {{ sync_count }} 台设备报告待同步或异常</a>{% endif %}
+      {% if reminders %}<a href="{{ url_for('partners.index',watch=1) }}">当前有 {{ reminders|length }} 家代理长期无记录</a>{% endif %}
     </div>
-  </div>
-  <div class="actions">
-    {% if content %}
-      <button class="btn ghost" type="button" id="copy-report">复制内容</button>
-    {% endif %}
-    {% if me and me.is_admin and selected and selected_date %}
-      <button class="btn" type="button" id="repush-btn" data-date="{{ selected_date }}">
-        重推此日报
-      </button>
-    {% endif %}
-  </div>
+  {% endif %}
 </div>
 
-<div class="reports-layout">
-  <div class="card">
-    <h2>历史日报</h2>
-    {% if files %}
-      <nav class="report-list" aria-label="历史日报列表">
-        {% for f in files %}
-          {% set st = statuses.get(f[:-3]) %}
-          <a href="{{ url_for('web.reports', file=f) }}"
-             {% if f == selected %}aria-current="page"{% endif %}>
-            <span>{{ f[:-3] }}</span>
-            {% if st %}
-              <span class="tag {{ 'ok' if st.pushed else 'bad' }}">
-                {{ ('已推送·终版' if st.final else '已推送') if st.pushed else '未推送' }}
-              </span>
-            {% else %}
-              <span class="tag mute">无记录</span>
-            {% endif %}
-          </a>
-        {% endfor %}
-      </nav>
-    {% else %}
-      <div class="empty tight">还没有生成过日报</div>
-    {% endif %}
-  </div>
-
-  <div class="card report-preview">
-    <h2>{{ selected or '日报预览' }}</h2>
-    {% if content %}
-      <pre class="report" id="report-body" tabindex="0" aria-label="日报正文">{{ content }}</pre>
-    {% elif file_missing %}
-      <div class="empty">
-        <div class="empty-title">该日报已不在</div>
-        <div>文件可能已被清理，可从历史日报里另选一份查看。</div>
-      </div>
-    {% else %}
-      <div class="empty">
-        <div class="empty-title">还没有可预览的日报</div>
-        <div>
-          日报由后端定时任务生成，每天 {{ report_schedule }} 自动生成并存档。
-          未接入推送通道时只在此页查看，不外发。
-        </div>
-      </div>
-    {% endif %}
-  </div>
+{% if day or (kind in ['week','month'] and end<today) %}
+<div class="rp-save rp-screen">
+  {% if day %}
+    <div>当日存档　{% if day.saved %}<span class="tag ok">已存档</span>{% else %}{{ '未找到该日日报，当前可查看实时数据。' if start<today else '尚未存档' }}{% endif %}
+    <div class="sub">{% if day.scheduled %}定时 {{ day.schedule }} 存档 · 次日 {{ day.final }} 核对补录{% else %}定时任务未启用{% endif %} · 仅生成数据库存档</div></div>
+    {% if me.is_admin %}
+    <div class="rp-actions">
+      <button class="btn ghost sm" type="button" id="{{ 'rearchive-btn' if day.saved else 'save-day' }}" data-save-day data-date="{{ start }}">{{ '重新生成并存档' if day.saved else '生成并存档' }}</button>
+    </div>{% endif %}
+  {% else %}
+    <div class="sub">周期已结束 · 统计变化时存为新版本，旧版本仍可查阅。</div>
+    {% if me.is_admin %}<form method="post" action="{{ url_for('periods.archive',kind=kind) }}">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="start" value="{{ start }}">
+      <button class="btn ghost sm">按实时数据存档</button>
+    </form>{% endif %}
+  {% endif %}
 </div>
+{% endif %}
+{% if has_data %}
+  {% include 'report_tables.html' %}
+{% endif %}
+<div class="rp-footer-links rp-screen">
+
+  {% if (end-start).days<366 %}<a href="{{ url_for('web.dashboard',range='custom',start=start,end=end) }}">在数据总览查看</a>{% endif %}
+</div>
+<div class="rp-foot">按工作日期统计，仅计入通过校验并成功入库的投稿；重试仅在成功入库后形成一条业务记录。</div>
 </div>
 {% endblock %}
-
 {% block scripts %}
 <script src="{{ url_for('static', filename='reports.js', v=asset_version()) }}"></script>
+<script src="{{ url_for('static', filename='report-share.js', v=asset_version()) }}"></script>
 {% endblock %}

@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { api, type ClientConfig, type ExportResult } from '../api/sidecar'
+import { splitErrorText } from '../utils/errorText'
 import { useToast } from '../composables/useToast'
 import { copyText } from '../utils/clipboard'
+import AppIcon from './AppIcon.vue'
+import { Copy, Image } from 'lucide-vue-next'
 
 /**
- * 录用页「生成状态 → 结果」条：
+ * 投稿页「生成状态 → 结果」条：
  * 生成中是一行提醒（心跳过期 / 可取消），结束后压成一行结果条，
  * 成功且带 PS 警告时折叠成一行计数，点开才看详情。
  */
@@ -14,8 +17,11 @@ const props = defineProps<{
   heartbeatStale: boolean
   cancelVisible: boolean
   result: ExportResult | null
+  previous?: boolean
+  edited?: boolean
   /** 打开文件夹的兜底目录（结果条失败态也会用到输出目录） */
   config: ClientConfig | null
+  progressPct?: number
 }>()
 const emit = defineEmits<{ retry: [] }>()
 
@@ -42,16 +48,52 @@ watch(
 const syncChip = computed(() => {
   const r = props.result
   if (!r || !r.ok) return { label: '', cls: 'warn' }
-  if (r.uploaded || r.duplicate) return { label: '已同步', cls: 'ok' }
-  if (r.dead_lettered) return { label: '未同步', cls: 'warn' }
-  if (r.queued) return { label: '待补传', cls: 'warn' }
+  if (r.uploaded) return { label: '已同步', cls: 'ok' }
+  if (r.syncing) return { label: '同步中', cls: 'warn' }
+  if (r.duplicate) return { label: '服务器保留原图', cls: 'warn' }
+  if (r.dead_lettered) return { label: '需处理', cls: 'warn' }
+  if (r.queued) return { label: '待上传', cls: 'warn' }
   return { label: '未同步', cls: 'warn' }
 })
 
-function openFolder() {
-  const path = props.result?.ok ? props.result.image_path : props.config?.output_dir || ''
-  if (path) api.openFolder(path)
+const imageBusy = ref(false)
+const folderBusy = ref(false)
+async function useImage(action: 'open' | 'copy') {
+  if (imageBusy.value || !props.result?.ok || !props.result.task_id) return
+  imageBusy.value = true
+  try {
+    const res = await api.useImage(props.result.task_id, action)
+    if (!res.ok) toast(res.error || '成品操作失败', 'error')
+    else if (action === 'copy') toast('已复制成品图片', 'success')
+  } catch {
+    toast('无法操作成品，请打开成品文件夹核对', 'error')
+  } finally {
+    imageBusy.value = false
+  }
 }
+
+async function openFolder() {
+  if (folderBusy.value) return
+  const path = props.result?.image_path || props.config?.output_dir || ''
+  if (!path) return toast('无法打开文件夹，请检查成品保存目录', 'error')
+  folderBusy.value = true
+  try {
+    const res = await api.openFolder(path)
+    if (!res.ok) toast(res.error || '无法打开文件夹，请检查成品保存目录', 'error')
+  } catch {
+    toast('无法打开文件夹，请检查成品保存目录', 'error')
+  } finally {
+    folderBusy.value = false
+  }
+}
+
+/**
+ * 结果条失败时只有一行位置，所以分两层：
+ * 行内给摘要（剥掉错误码与英文技术词），原文进 title 与展开区。
+ * 不能直接把这行留给后端原文：员工看到的第一眼是「PS COM error 0x80004005」，
+ * 而真正能自救的那半句在尾部被省略号吃掉了。
+ */
+const failText = computed(() => splitErrorText(props.result && !props.result.ok ? props.result.error : ''))
 
 async function copyError(error: string) {
   const ok = await copyText(error)
@@ -77,14 +119,13 @@ async function copyPath() {
     生成中请不要关闭软件或操作 Photoshop<span v-if="heartbeatStale">，耗时比平时长，请确认 PS 未卡在对话框</span>
     <span v-if="cancelVisible"> · 等太久可以点下方按钮取消</span>
   </div>
+  <div v-if="busy" class="task-progress" aria-hidden="true"><span :style="{ width: `${props.progressPct ?? 0}%` }" /></div>
 
   <!-- 结果条：成功/失败都压成一行，注意事项折叠 -->
   <div v-if="result" ref="rbarEl" class="rbar" :class="result.ok ? 'ok' : 'fail'" role="status">
     <template v-if="result.ok">
       <span class="rb-ico">
-        <svg viewBox="0 0 16 16" width="9" height="9">
-          <path d="M5 8.2l2.1 2.1 4-4.2" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
-        </svg>
+        <AppIcon name="check" :size="12" />
       </span>
       <span
         class="rb-name"
@@ -93,12 +134,20 @@ async function copyPath() {
         :title="`${result.image_name}（点击复制路径）`"
         @click="copyPath"
         @keydown.enter.prevent="copyPath"
+        @keydown.space.prevent="copyPath"
       >{{ result.image_name }}</span>
-      <span class="rb-meta">{{ (result.duration_ms / 1000).toFixed(1) }}s</span>
+      <span v-if="previous" class="rb-meta">上次生成</span>
+      <span v-else class="rb-meta">{{ (result.duration_ms / 1000).toFixed(1) }}s</span>
       <span class="rb-sync" :class="syncChip.cls" :title="result.ok ? result.upload_message : ''">
         {{ syncChip.label }}
       </span>
-      <button class="rb-btn" title="打开文件夹" aria-label="打开文件夹" @click="openFolder">
+      <template v-if="result.task_id">
+        <button class="rb-btn" title="打开本机成品" aria-label="打开本机成品" :disabled="imageBusy" @click="useImage('open')"><Image :size="14" /></button>
+        <button class="rb-btn" :title="previous && edited ? '稿件已改变，请先生成当前稿件' : '复制成品图片'"
+          :aria-label="previous && edited ? '稿件已改变，请先生成当前稿件' : '复制成品图片'"
+          :disabled="imageBusy || (previous && edited)" @click="useImage('copy')"><Copy :size="14" /></button>
+      </template>
+      <button class="rb-btn" title="打开成品文件夹" aria-label="打开成品文件夹" :disabled="folderBusy" @click="openFolder">
         <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round">
           <path d="M1.8 4.2a1 1 0 011-1h3.4l1.6 1.8h5.4a1 1 0 011 1v6a1 1 0 01-1 1h-10a1 1 0 01-1-1v-7.8z" />
         </svg>
@@ -106,7 +155,7 @@ async function copyPath() {
     </template>
     <template v-else>
       <span class="rb-ico">!</span>
-      <span class="rb-msg" :title="result.error">{{ result.error }}</span>
+      <span class="rb-msg" :title="failText.detail">{{ result.unsettled && result.image_path ? '已出图，记录待保存' : result.uncertain ? '结果未知，请核对' : failText.summary }}</span>
       <button
         class="rb-btn rb-detail-toggle"
         :title="errorOpen ? '收起完整错误' : '展开完整错误'"
@@ -114,14 +163,12 @@ async function copyPath() {
         :aria-expanded="errorOpen"
         @click="errorOpen = !errorOpen"
       >
-        <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-          <path :d="errorOpen ? 'M4 10l4-4 4 4' : 'M4 6l4 4 4-4'" />
-        </svg>
+        <AppIcon :name="errorOpen ? 'chevron-up' : 'chevron-down'" :size="12" :stroke="1.5" />
       </button>
-      <button class="rb-btn" title="重新填写" aria-label="重新填写" @click="emit('retry')">
+      <button v-if="result.uncertain || (result.unsettled && result.image_path)" class="link" :disabled="folderBusy" @click="openFolder">打开成品文件夹</button>
+      <button v-else class="rb-btn" title="关闭错误提示" aria-label="关闭错误提示" @click="emit('retry')">
         <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M2.6 8a5.4 5.4 0 019.2-3.9M13.4 8a5.4 5.4 0 01-9.2 3.9" />
-          <path d="M11.8 1.6v2.6H9.2M4.2 14.4v-2.6h2.6" />
+          <path d="M3 3l10 10M13 3L3 13" />
         </svg>
       </button>
     </template>
@@ -130,26 +177,21 @@ async function copyPath() {
   <!-- 失败原文可能很长（COM/PS/路径/错误码），单行省略只适合摘要；
        展开后可选中、可复制，员工报障不必照着 title 手抄。 -->
   <div v-if="result && !result.ok && errorOpen" class="rb-error-detail">
+    <span class="rb-error-label">原始错误信息（可复制给主管）</span>
     <div class="rb-error-full">{{ result.error }}</div>
     <button class="link rb-copy-error" type="button" @click="copyError(result.error)">复制错误详情</button>
   </div>
 
   <!-- 成功但带 PS 警告：折叠成一行计数，点开才看详情。
-       警告 / 展开方向均为统一内联 SVG 描边图标（20px，与全项目同一套），不用字符符号。 -->
+       警告 / 展开方向均为统一描边图标（20px 栅格），不用字符符号。 -->
   <div v-if="result?.ok && result.warnings.length" class="rbar-warn">
-    <button class="rw-toggle" @click="warnOpen = !warnOpen">
-      <svg viewBox="0 0 16 16" width="20" height="20" aria-hidden="true">
-        <path d="M8 1.6l6.4 11.2H1.6z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
-        <path d="M8 6v3.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-        <circle cx="8" cy="11.4" r="0.85" fill="currentColor" />
-      </svg>
+    <button class="rw-toggle" type="button" :aria-expanded="warnOpen"
+      :aria-label="`${warnOpen ? '收起' : '展开'} ${result.warnings.length} 条注意事项`"
+      @click="warnOpen = !warnOpen">
+      <AppIcon name="alert-tight" :size="20" aria-hidden="true" />
       {{ result.warnings.length }} 条注意事项
-      <svg v-if="warnOpen" viewBox="0 0 16 16" width="20" height="20" aria-hidden="true">
-        <path d="M4 10l4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
-      </svg>
-      <svg v-else viewBox="0 0 16 16" width="20" height="20" aria-hidden="true">
-        <path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
-      </svg>
+      <AppIcon v-if="warnOpen" name="chevron-up" :size="20" aria-hidden="true" />
+      <AppIcon v-else name="chevron-down" :size="20" aria-hidden="true" />
     </button>
     <ul v-if="warnOpen">
       <li v-for="w in result.warnings" :key="w">{{ w }}</li>

@@ -1,0 +1,37 @@
+<div class="ac-focus">
+  <details id="ac-brief">
+    <summary>{{ '今日摘要' if start==today else '本期摘要' }}</summary>
+    <div class="ac-brief-body">
+      <p id="ac-brief-text">{{ brief }}</p>
+      <button type="button" class="btn ghost sm" id="ac-copy">复制摘要</button>
+    </div>
+  </details>
+  <details id="ac-watch">
+    <summary>我的关注{% if watch %} · {{ watch|length }} 家{% endif %}</summary>
+    <div class="ac-watch-body">
+      <p>截至 {{ today }} · 按全部成功投稿统计，不受上方日期和搜索影响。期刊变化按本周至今与上周相同星期范围比较，今日进行中，对照期含全天。</p>
+      {% for item in watch %}
+      <div class="ac-watch-item">
+        <div class="ac-name">{{ star(item.name,'partner') }}<a href="{{ url_for('partners.index',name=item.name,start=week_start,end=today,baseline='week') }}">{{ item.name }}</a></div>
+        <div>今日 <b>{{ item.today }}</b> 个 · 本周 <b>{{ item.week }}</b> 个</div>
+        <div>{% if item.latest %}最近投稿 {{ item.latest }} · 距今 {{ item.gap }} 天{% else %}暂无成功记录{% endif %}</div>
+        <div>{% for title, n in item.changes %}<span>{{ title or '未填期刊' }} {{ '{:+,}'.format(n) }} 个</span>{% else %}各期刊次数无变化{% endfor %}</div>
+      </div>
+      {% else %}<p>暂无关注的代理</p>{% endfor %}
+      {% if journals %}<div class="ac-pins">已固定期刊
+        {% for name in journals|sort %}<span>{{ star(name,'journal') }}{{ name }}</span>{% endfor %}
+      </div>{% endif %}
+    </div>
+  </details>
+  {% if missing or totals[''] %}
+  <div class="ac-alerts">
+    {% for text,num,params in [('未填代理',missing,dict(status='success',unassigned=1)),('未填期刊',totals[''],dict(status='success',missing_template=1))] %}
+      {% if num %}
+        <a href="{{ url_for('web.records',start=start,end=end,overview_q=keyword or none,**params) }}">
+        {{ text }} {{ '{:,}'.format(num) }} 个
+        ›</a>
+      {% endif %}
+    {% endfor %}
+  </div>
+  {% endif %}
+</div>

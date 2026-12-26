@@ -1,0 +1,90 @@
+{% macro trend(heading,series) %}
+  <section class="ac-panel">
+    <div class="ac-panel-head">
+      <h2>{{ heading }}</h2>
+      <div class="ac-legend"><span>{{ '近 7 天' if start==end else '本期' }}</span><span>{{ '前 7 天' if start==end else baseline }}</span></div>
+    </div>
+    <div class="ac-caption">{{ stats.series[0].day }} 至 {{ end }} · 每日投稿次数</div>
+    <div class="ac-plot" data-series="{{ series|tojson|forceescape }}">
+      <div class="ac-axis"></div>
+      <div class="ac-lines" tabindex="0" role="slider" aria-label="按左右方向键查看每日投稿次数"
+           aria-valuemin="1" aria-valuemax="{{ stats.series|length }}" aria-valuenow="{{ stats.series|length }}">
+        <svg viewBox="0 0 600 180" preserveAspectRatio="none" aria-hidden="true"></svg>
+        <div class="ac-ticks"></div>
+        <div class="ac-cursor" hidden><i></i><i></i><output></output></div>
+      </div>
+    </div>
+    <noscript>请启用浏览器脚本查看每日趋势。</noscript>
+  </section>
+{% endmacro %}
+{% if not first_use %}
+<details class="ac-board ac-analysis" id="ac-analysis"{% if analysis_open %} open{% endif %}>
+  <summary>展开分析 <span>投稿趋势、期刊分布与代理排行</span></summary>
+  <div class="ac-panels">
+    {{ trend("投稿趋势",stats.series) }}
+    <section class="ac-panel">
+    <div class="ac-panel-head"><h2>期刊投稿分布</h2><a href="#ac-details" data-analysis>查看明细 →</a></div>
+    <div class="ac-caption">各期刊投稿量占比</div>
+    {% if total %}
+    <div class="ac-mix">
+      <div class="ac-ring">
+        <svg viewBox="0 0 100 100" aria-hidden="true">
+          {% set offset = namespace(n=0) %}
+          {% for name, n in distribution %}
+          <circle class="ac-color-{{ loop.index }}" cx="50" cy="50" r="42" fill="none" stroke="currentColor"
+                  stroke-width="12" pathLength="{{ total }}" stroke-dasharray="{{ n }} {{ total }}" stroke-dashoffset="-{{ offset.n }}"/>
+          {% set offset.n = offset.n + n %}
+          {% endfor %}
+        </svg>
+        <div><b>{{ '{:,}'.format(total) }}</b>投稿总量</div>
+      </div>
+      <ul>
+        {% for journal, n in distribution %}
+        {% set name = ('其余 ' ~ (totals|length - 5) ~ ' 项') if journal is none else (journal or '未填期刊') %}
+        <li title="{{ name }} · {{ n }} 个">
+          <i class="ac-color-{{ loop.index }}"></i>
+          {% if not keyword and journal is not none %}
+          <a href="{{ url_for('web.records',start=start,end=end,status='success',journal_name=journal or none,missing_template=1 if not journal else none) }}">{{ name }}</a>
+          {% else %}<span>{{ name }}</span>{% endif %}
+          <b>{{ '{:,}'.format(n) }}</b>
+          <small>{{ '%.1f%%'|format(100*n/total) }}</small>
+        </li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% else %}<div class="ac-blank"><i></i>暂无投稿数据</div>{% endif %}
+    </section>
+  </div>
+  {% if leaders %}
+  <section class="ac-panel">
+    <div class="ac-panel-head"><h2>合作代理投稿排行</h2><a href="{{ home(layout='list',by=none,dir=none,_anchor='ac-details') }}">全部代理 →</a></div>
+    <ol class="ac-ranking">
+      {% for row in leaders %}
+      <li>
+        <span>{{ row.rank }}</span>
+        <a href="{{ url_for('partners.index',name=row.name,start=start,end=end,baseline='none') }}" title="{{ row.name }}">{{ row.name }}</a>
+        <i><em style="width:{{ 100*row.total/leaders[0].total }}%"></em></i>
+        <b>{{ '{:,}'.format(row.total) }} 个</b>
+      </li>
+      {% else %}<li>暂无已填写代理的录用记录</li>{% endfor %}
+    </ol>
+  </section>
+  {% endif %}
+</details>
+{% if rows %}
+<dialog class="ac-trend-dialog" aria-labelledby="ac-trend-title">
+  <form method="dialog">
+    <h2 id="ac-trend-title"></h2>
+    <button class="btn ghost sm" aria-label="关闭趋势" autofocus>×</button>
+  </form>
+  <div class="ac-trend-totals">
+    <div><span>{{ start if start==end else '本期投稿' }}</span><b></b></div>
+    <div><span>{{ '昨天投稿' if start==end else baseline ~ '投稿' }}</span><b></b></div>
+    <div><span>{{ '本期状态' if ongoing else '投稿增减' }}</span><b></b></div>
+  </div>
+  <div class="ac-period-label">{{ baseline }} {{ stats.prior_start }}{% if start!=end %} 至 {{ stats.prior_end }}{% endif %}{% if ongoing %} · 含全天{% endif %}</div>
+  {{ trend('每日投稿趋势',[]) }}
+  <div class="ac-trend-foot"><span></span><a>查看录用记录 →</a></div>
+</dialog>
+{% endif %}
+{% endif %}

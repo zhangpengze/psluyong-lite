@@ -100,6 +100,39 @@ def test_cli_restore_rehearse_valid_archive(cli_env, capsys):
     assert cli_env["db"].read_bytes() == before  # 彩排不动当前库
 
 
+# ---------- --rehearse-latest（隔离目录真实恢复演练） ----------
+
+
+def test_cli_rehearse_latest_succeeds_without_touching_current_db(cli_env, capsys):
+    create_backup(cli_env["db"], cli_env["backup_dir"], keep=3)
+    before = cli_env["db"].read_bytes()
+
+    rc = backup_cli.main(["--rehearse-latest"])
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "恢复演练通过" in out
+    assert "records: 1 行" in out
+    assert cli_env["db"].read_bytes() == before
+
+
+def test_cli_rehearse_latest_requires_a_backup(cli_env, caplog):
+    rc = backup_cli.main(["--rehearse-latest"])
+
+    assert rc == 1
+    assert "没有可用备份" in caplog.text
+
+
+def test_cli_rehearse_latest_rejects_corrupt_backup(cli_env, caplog):
+    cli_env["backup_dir"].mkdir(parents=True, exist_ok=True)
+    (cli_env["backup_dir"] / "broken.db.gz").write_bytes(b"not a gzip")
+
+    rc = backup_cli.main(["--rehearse-latest"])
+
+    assert rc == 1
+    assert "恢复演练通过" not in caplog.text
+
+
 # ---------- --mirror-images ----------
 
 def test_cli_mirror_without_target_or_env_returns_error_code(cli_env, caplog):

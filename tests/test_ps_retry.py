@@ -119,6 +119,12 @@ def test_is_running_false_when_tasklist_says_nothing_matches(monkeypatch):
     assert r.is_photoshop_running() is False
 
 
+def test_running_com_takes_priority_over_empty_process_list(monkeypatch):
+    monkeypatch.setattr(r, "_tasklist_has_photoshop", lambda: False)
+    active = SimpleNamespace(client=SimpleNamespace(GetActiveObject=lambda progid: object()))
+    assert r.is_photoshop_running(active)
+
+
 def test_is_running_falls_back_to_com_when_tasklist_unavailable(monkeypatch):
     """tasklist 被安全软件拦掉时，用运行对象表兜底"""
     monkeypatch.setattr(subprocess, "run", lambda *a, **kw: (_ for _ in ()).throw(OSError("denied")))

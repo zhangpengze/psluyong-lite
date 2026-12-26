@@ -6,39 +6,69 @@
 <div class="page-head">
   <div>
     <h1>操作日志</h1>
-    <div class="sub">删除、恢复、导出、重推与登录记录 · 共 {{ total }} 条</div>
+    <div class="sub">代理跟进、设备归档、记录变更、报表导出与登录 · 共 {{ total }} 条</div>
   </div>
   <div class="actions">
-    <a class="btn ghost" href="{{ url_for('web.dashboard') }}">返回数据概览</a>
+    <a class="btn ghost" href="{{ export_url }}">导出 CSV</a>
+    <a class="btn ghost" data-return-overview href="{{ url_for('web.dashboard') }}">返回数据总览</a>
   </div>
 </div>
 
-<form class="card mb-14" method="get" role="search" aria-label="按动作筛选">
+<details class="audit-filter-panel"{% if has_filters %} open{% endif %}>
+<summary>筛选条件{% if has_filters %} · 已启用{% endif %}</summary>
+<form class="card mb-14 audit-search" method="get" role="search" aria-label="操作日志筛选">
   <div class="filter-bar mb-0">
     <div class="field">
-      <label for="f-action">动作</label>
+      <label for="f-action">操作类型</label>
       <select id="f-action" name="action">
-        <option value="">全部动作</option>
+        <option value="">全部操作类型</option>
         {% for a in actions %}
-          <option value="{{ a.value }}" {{ 'selected' if a.value == action }}>{{ a.label }}</option>
+          <option value="{{ a.value }}" {{ 'selected' if a.value == filters.action }}>{{ a.label }}</option>
         {% endfor %}
       </select>
     </div>
+    <div class="field audit-short">
+      <label for="audit-actor">操作者</label>
+      <input type="search" id="audit-actor" name="actor" value="{{ filters.actor }}" maxlength="64" placeholder="账号名称">
+    </div>
+    <div class="field audit-short">
+      <label for="audit-target">操作对象</label>
+      <input type="search" id="audit-target" name="target" value="{{ filters.target }}" maxlength="100" placeholder="如 record:123">
+    </div>
+    <div class="field audit-date">
+      <label for="audit-start">开始日期</label>
+      <input type="date" id="audit-start" name="start" value="{{ filters.start }}">
+    </div>
+    <div class="field audit-date">
+      <label for="audit-end">结束日期</label>
+      <input type="date" id="audit-end" name="end" value="{{ filters.end }}">
+    </div>
+    <div class="field wide">
+      <label for="audit-q">关键词</label>
+      <input type="search" id="audit-q" name="q" value="{{ filters.q }}" maxlength="200" placeholder="对象 / 详情 / IP 等任意内容">
+    </div>
     <button class="btn" type="submit">筛选</button>
-    {% if action %}<a class="btn ghost" href="{{ url_for('web.audit') }}">清除</a>{% endif %}
+    {% if has_filters %}<a class="btn ghost" href="{{ url_for('web.audit') }}">清除</a>{% endif %}
   </div>
 </form>
+</details>
 
-<div class="card">
+<div class="card audit-list">
   {% if rows %}
-    <div class="table-wrap">
-      <table>
+    {# 审计表 6 列在手机上宽 760px，容器只有 320px：不给提示用户只看到前两列，
+       以为日志就这么点内容。桌面端不溢出时整块隐藏，溢出时才由 ui.js 打开。 #}
+    <div class="scroll-hint" aria-hidden="true">
+      <span class="hint-touch">← 左右滑动查看全部列</span>
+      <span class="hint-desktop">← 表格未显示全，按住 Shift 滚轮或拖动底部滑块可查看右侧列</span>
+    </div>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="操作日志表格，可横向和纵向滚动">
+      <table class="audit-table">
         <caption class="sr-only">后台操作审计流水，按时间倒序</caption>
         <thead>
           <tr>
             <th scope="col">时间</th>
             <th scope="col">操作者</th>
-            <th scope="col">动作</th>
+            <th scope="col">操作类型</th>
             <th scope="col">对象</th>
             <th scope="col">详情</th>
             <th scope="col">IP</th>
@@ -46,20 +76,31 @@
         </thead>
         <tbody>
           {% for r in rows %}
-            {# 登录成功占流水大头，整行弱化（row-mute），让删除/失败/导出更显眼。
-               动作名要与 views.py 登录成功时写的 log_action("login", ...) 一致——
-               原来写的是 login_success，对不上，弱化从未生效 #}
-            <tr{% if r.action == 'login' %} class="row-mute"{% endif %}>
-              <td class="num">{{ r.at|localtime('%Y-%m-%d %H:%M:%S') }}</td>
-              <td class="audit-actor">{{ r.actor }}</td>
+            {# rows 是视图层整理过的 dict（detail 已把旧格式统一成新说法）。
+               这里用 [] 取值而不是 .attr：dict 的属性访问在 Jinja 里靠回落，
+               一旦有个 key 叫 items/keys 之类就会踩坑，显式下标没歧义。 #}
+            <tr{% if r['action'] == 'login' %} class="row-mute"{% endif %}>
+              <td class="num">{{ r['at']|localtime('%Y-%m-%d %H:%M:%S') }}</td>
+              <td class="audit-actor">{{ r['actor'] }}</td>
               <td>
-                <span class="tag {{ 'bad' if r.action in ('delete_record', 'login_failed', 'login_blocked') else ('warn' if r.action == 'restore_record' else 'mute') }}">
-                  {{ labels.get(r.action, r.action) }}
+                <span class="tag {{ 'bad' if r['action'] in ('delete_record', 'login_failed', 'login_blocked') else ('warn' if r['action'] in ('restore_record', 'account_create', 'account_role', 'account_status', 'account_password') else 'mute') }}">
+                  {{ labels.get(r['action'], r['action']) }}
                 </span>
               </td>
-              <td class="mono">{{ r.target or '-' }}</td>
-              <td class="clip" title="{{ r.detail or '' }}">{{ r.detail or '-' }}</td>
-              <td class="mono">{{ r.ip or '-' }}</td>
+              {# 对象（如 record:123）不断行；IP 是定长文本，窄屏下被压到最后很容易挤出半个字符，
+                 给 min-width 并把「对象」列改成可换行，就是它在让位 #}
+              <td class="mono wrap-ok">{{ r['target'] or '-' }}</td>
+              <td class="clip" title="{{ r['detail'] or '' }}">{{ r['detail'] or '-' }}</td>
+              <td class="mono ip">{{ r['ip'] or '-' }}<button class="audit-detail-toggle" type="button" aria-expanded="false">查看详情</button></td>
+            </tr>
+            <tr class="audit-mobile-detail" hidden>
+              <td colspan="6">
+                <dl>
+                  <div><dt>对象</dt><dd class="mono">{{ r['target'] or '-' }}</dd></div>
+                  <div><dt>详情</dt><dd>{{ r['detail'] or '-' }}</dd></div>
+                  <div><dt>IP</dt><dd class="mono">{{ r['ip'] or '-' }}</dd></div>
+                </dl>
+              </td>
             </tr>
           {% endfor %}
         </tbody>
@@ -68,28 +109,27 @@
 
     {% if pages > 1 %}
       <nav class="pager" aria-label="分页">
-        {% if page > 1 %}
-          <a href="{{ url_for('web.audit', page=page-1, action=action) }}" rel="prev">上一页</a>
-        {% endif %}
+        {% if prev_url %}<a href="{{ prev_url }}" rel="prev">上一页</a>{% endif %}
         <span class="cur" aria-current="page">{{ page }} / {{ pages }}</span>
-        {% if page < pages %}
-          <a href="{{ url_for('web.audit', page=page+1, action=action) }}" rel="next">下一页</a>
-        {% endif %}
+        {% if next_url %}<a href="{{ next_url }}" rel="next">下一页</a>{% endif %}
         <span class="info">共 {{ total }} 条</span>
       </nav>
     {% endif %}
   {% else %}
     <div class="empty">
-      {% if action %}
+      {% if has_filters %}
         {# 带筛选时和页头「共 0 条」保持一致，不写"还没有操作记录"——不是没有，是没匹配上 #}
         <div class="empty-title">当前筛选下共 0 条</div>
-        <div>动作「{{ labels.get(action, action) }}」没有匹配的操作日志</div>
+        <div>当前条件下没有匹配的操作日志</div>
         <a class="btn ghost" href="{{ url_for('web.audit') }}">清除筛选，看全部日志</a>
       {% else %}
         <div class="empty-title">还没有操作记录</div>
-        <div>删除、恢复、导出 CSV、重推日报和登录都会记在这里</div>
+        <div>登录或执行后台操作后，可在这里查看记录。</div>
       {% endif %}
     </div>
   {% endif %}
 </div>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='audit.js', v=asset_version()) }}"></script>
 {% endblock %}

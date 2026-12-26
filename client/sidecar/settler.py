@@ -2,7 +2,7 @@
 
 为什么不再由 /export/status 顺手上报（2026-10-24 修）：
     上报是这个接口的副作用，意味着**只有前端还在轮询时记录才会进服务器**。
-    员工点完「生成录用图」之后只要发生下面任何一件事，这条记录就永久消失：
+    员工点完「生成录用」之后只要发生下面任何一件事，这条记录就永久消失：
       - 生成还在跑，他把软件退了（Tauri 退出会 kill sidecar）
       - 前端组件卸载 / fetch 抛错，轮询链断掉（busy 一解除就再也不问）
       - 切到别的窗口，页面被销毁
@@ -26,12 +26,15 @@ import threading
 import time
 from pathlib import Path
 
-from . import task_paths
+from . import parent_watch, queue, task_paths
 from .config import app_data_dir, load_config
 from .config_schema import ClientConfig
 from .ps_info import _resolve_ps
-from .reporter import record_fields, submit_fields
-from .worker import read_json, write_json_atomic
+from .reporter import diagnostic_event, flush_diagnostics, record_fields, submit_diagnostic, submit_fields
+from .output_backup import copy_to_backup
+from .task_result import read_result, unsettled_payload
+from .timeout import HARD_TIMEOUT_S
+from .worker import read_json, write_json_atomic, write_terminal_if_absent
 
 logger = logging.getLogger(__name__)
 
@@ -58,8 +61,10 @@ def _build_payload(
         # 报了的话"今日失败数"里会多出一条查不出原因的记录，成功率
         # 被无端拉低，而真正的原因是"他不想等了"。
         payload = {"ok": False, "cancelled": True, "error": status.get("message", "已取消")}
+        submit_diagnostic(cfg, diagnostic_event(cfg, task_dir, task_id, status), client_factory)
     elif state == "uncertain":
         payload = {"ok": False, "error": status.get("message", "结果未知"), "uncertain": True}
+        submit_diagnostic(cfg, diagnostic_event(cfg, task_dir, task_id, status), client_factory)
     elif state == "timeout":
         # 硬超时：和 uncertain 同一类"我们不知道结果"——图有可能已经导出来了，
         # 只是 PS 卡在收尾那一步。报成 failed 会让失败率里多一条可能假的数据，
@@ -71,51 +76,72 @@ def _build_payload(
             "timeout": True,
             "warnings": list(status.get("warnings") or []),
         }
+        submit_diagnostic(cfg, diagnostic_event(cfg, task_dir, task_id, status), client_factory)
     elif state == "error" or not status.get("success"):
         # 异常退出（worker 抛错）和"跑完了但没成功"都要入库：
         # 前者以前没人报，客户端整体坏掉时后台一片安静
         error = status.get("message") or ("生成模块异常" if state == "error" else "生成失败")
-        fields = record_fields(cfg, task_dir, status, error)
-        payload = submit_fields(cfg, fields, "", success=False, client_factory=client_factory)
-        payload["error"] = error
+        # 非成功尝试不再进入投稿表；保留与旧界面兼容的失败负载，
+        # 运行事实单独进入诊断队列。
+        diagnostic = submit_diagnostic(
+            cfg, diagnostic_event(cfg, task_dir, task_id, status, error), client_factory
+        )
+        payload = {"ok": False, "uploaded": False, "queued": False, "dead_lettered": False,
+                   "error": error, "diagnostic_queued": diagnostic["queued"]}
         payload["warnings"] = status.get("warnings", [])
     else:
+        # 本机可选备份先复制；失败作为 warning 一并进入这条成功投稿。
+        # 不能先上传成功再补一条“额外成功事件”，那会把一次生成算成两次。
+        backup_warning = None
+        params = read_json(task_dir / "params.json") or {}
+        if status.get("state") == "done" and status.get("success") and params.get("backup_enabled"):
+            backup_warning = _backup_once(task_dir, params, status)
+            if backup_warning:
+                status = {
+                    **status,
+                    "warnings": [*(status.get("warnings") or []), backup_warning],
+                }
         fields = record_fields(cfg, task_dir, status, "")
         # 用识别出的路径取版本，而不是只认设置里手填的那个：
         # 手填为空时以前这里永远写不出 ps_version，报障时查不到是哪一版
         fields["ps_version"] = _resolve_ps(cfg).version
+        for field in ("template_version", "duration_ms", "journal_name", "template_name"):
+            payload_value = fields.get(field)
+            if payload_value not in (None, ""):
+                status.setdefault(field, payload_value)
         payload = submit_fields(
-            cfg, fields, status.get("image_path", ""), success=True, client_factory=client_factory
+            cfg, fields, status.get("image_path", ""), success=True, client_factory=client_factory, task_id=task_id
         )
-        payload["warnings"] = status.get("warnings", [])
+        payload["warnings"] = [*(payload.get("warnings") or []), *(status.get("warnings") or [])]
         payload["duration_ms"] = status.get("duration_ms", 0)
+        # 成功事件与刚入账的录用记录建立关联；首次失败事件若更早送达，
+        # 服务端在同一 event_id 重送时只补 record_id，不重复计异常。
+        submit_diagnostic(
+            cfg, diagnostic_event(cfg, task_dir, task_id, status), client_factory,
+            record_id=payload.get("record_id"),
+        )
 
     payload["task_id"] = task_id
     payload["finished"] = True
+    flush_diagnostics(cfg, client_factory)
     return payload
 
 
-def _unsettled_payload(task_dir: Path, status: dict, task_id: str) -> dict:
-    """结算失败（磁盘满 / 队列写不进去）时的负载。
-
-    不写 result.json：图片还在，下一轮还要再试一次。但员工必须知道
-    "图出来了、记录没存住"，否则他会以为一切正常。
-    """
-    image = Path(status.get("image_path") or "")
-    return {
-        "ok": False,
-        "error": (
-            "图片已生成，但这次记录没能存下来（本地磁盘或服务异常）。"
-            f"图片在：{image}，请把这条提示截图给管理员补录。"
-        ),
-        "unsettled": True,
-        "image_path": str(image),
-        "image_name": image.name if image.name else "",
-        "warnings": status.get("warnings", []),
-        "duration_ms": status.get("duration_ms", 0),
-        "task_id": task_id,
-        "finished": True,
-    }
+def _backup_once(task_dir: Path, params: dict, status: dict) -> str | None:
+    try:
+        marker = task_dir / "backup.done"
+        if marker.exists():
+            return None
+        _, error = copy_to_backup(
+            Path(status.get("image_path") or ""), params.get("backup_dir", ""),
+            params.get("work_date"), params.get("partner_name"), params.get("template_name"),
+        )
+        if not error:
+            marker.touch()
+        return error
+    except Exception:  # noqa: BLE001 - 额外副本不能改变原任务的上传回执
+        logger.exception("本机自动备份异常")
+        return "自动备份未能确认，请核对备份目录"
 
 
 def _claim(key: str) -> bool:
@@ -156,7 +182,11 @@ def settle_task(task_id: str, client_factory, status: dict | None = None, cfg=No
         # 一条**幽灵失败记录**：成功率被扣分，而后台看到的那条失败根本没人做过。
         logger.info("结算忽略不存在的任务: %s", task_id)
         return None
-    cached = read_json(task_dir / "result.json")
+    cfg = cfg or load_config()
+    params = read_json(task_dir / "params.json") or {}
+    if not queue.belongs(params, cfg):
+        return None
+    cached = read_result(task_dir)
     if cached is not None:
         return cached
     if status is None:
@@ -166,17 +196,19 @@ def settle_task(task_id: str, client_factory, status: dict | None = None, cfg=No
     if not _claim(str(task_dir)):
         return None
     try:
+        if not queue.belongs(read_json(task_dir / "params.json") or {}, cfg):
+            return None
         # 抢到占用权后再看一眼：等锁期间别的线程可能刚结算完
-        cached = read_json(task_dir / "result.json")
+        cached = read_result(task_dir)
         if cached is not None:
             return cached
-        cfg = cfg or load_config()
         try:
             payload = _build_payload(cfg, task_dir, task_id, status, client_factory)
+            # 备份 warn 已并入刚上报的成功记录；result.json 再存一份供界面显示。
+            write_json_atomic(task_dir / "result.json", payload)
         except Exception:  # noqa: BLE001 - 记录没落地就绝不能标已结算
             logger.exception("任务结算失败，下一轮重试 task=%s", task_id)
-            return _unsettled_payload(task_dir, status, task_id)
-        write_json_atomic(task_dir / "result.json", payload)
+            return unsettled_payload(task_dir, status, task_id)
         logger.info(
             "任务已结算 task=%s state=%s uploaded=%s queued=%s",
             task_id,
@@ -189,7 +221,7 @@ def settle_task(task_id: str, client_factory, status: dict | None = None, cfg=No
         _unclaim(str(task_dir))
 
 
-def unsettled_task_ids(min_age_s: float = 0.0) -> list[str]:
+def unsettled_task_ids(min_age_s: float = 0.0, cfg=None) -> list[str]:
     """跑完但还没结算的任务（status.json 有、result.json 没有）"""
     root = app_data_dir() / "executions"
     if not root.is_dir():
@@ -212,16 +244,78 @@ def unsettled_task_ids(min_age_s: float = 0.0) -> list[str]:
             continue
         if age < min_age_s:
             continue
-        out.append(task_dir.name)
+        if cfg is None or queue.belongs(read_json(task_dir / "params.json") or {}, cfg):
+            out.append(task_dir.name)
     return out
+
+
+def recover_orphaned_tasks(cfg=None) -> int:
+    """启动时给上一进程强杀留下的“无终态任务”补上结果未知。
+
+    只有 params.json、没有 status/result 时，任务可能已经出图，也可能尚未
+    进入 PS。不能静默跳过，也不能伪造成功/失败；写入 uncertain 后走正常
+    诊断与本地 result 文件，员工重启时能看到“请核对成品目录”。
+    """
+    cfg = cfg or load_config()
+    root = app_data_dir() / "executions"
+    if not root.is_dir():
+        return 0
+    recovered = 0
+    for task_dir in sorted(root.iterdir()):
+        if not task_dir.is_dir() or (task_dir / "result.json").exists():
+            continue
+        if (task_dir / "status.json").exists():
+            continue
+        params = read_json(task_dir / "params.json")
+        if not isinstance(params, dict) or not queue.belongs(params, cfg):
+            continue
+        # 只有 params 的任务可能属于另一个仍在运行的 sidecar（正常启动
+        # 也会先写 params、再起 worker）。新格式带所属 PID，PID 仍活时不碰；
+        # 旧格式没有 PID，只按硬超时预算回收，避免误判刚启动的并发任务。
+        owner_pid = params.get("_sidecar_pid")
+        try:
+            age = time.time() - (task_dir / "params.json").stat().st_mtime
+        except OSError:
+            continue
+        owner_alive = (
+            isinstance(owner_pid, int) and owner_pid > 0 and parent_watch.alive(owner_pid)
+        )
+        if owner_alive and age < HARD_TIMEOUT_S:
+            continue
+        if not owner_pid and age < HARD_TIMEOUT_S:
+            continue
+        final = {
+            "state": "uncertain",
+            "success": False,
+            "generated_at": "",
+            "template_version": "",
+            "image_path": "",
+            "message": (
+                "上次生成在软件被中断时没有留下终态，结果未知。"
+                "请先到成品保存目录核对是否已经生成，再决定是否重试。"
+            ),
+            "warnings": [],
+            "duration_ms": 0,
+            "error_code": "CLIENT.RESULT_UNKNOWN",
+        }
+        try:
+            if write_terminal_if_absent(task_dir / "status.json", final):
+                recovered += 1
+        except (OSError, TimeoutError):
+            continue
+    return recovered
 
 
 def settle_pending(client_factory, cfg=None, min_age_s: float = 0.0) -> dict:
     """扫一遍 executions/，把没结算的补上"""
-    task_ids = unsettled_task_ids(min_age_s)
+    cfg = cfg or load_config()
+    # 诊断队列独立于成品待传队列；服务恢复后即使用户没再生成，也要补发。
+    try:
+        flush_diagnostics(cfg, client_factory)
+    except Exception:  # noqa: BLE001 - 诊断补传不能阻塞成品结算
+        logger.warning("诊断事件补传异常", exc_info=True)
+    task_ids = unsettled_task_ids(min_age_s, cfg)
     settled = failed = 0
-    if task_ids:
-        cfg = cfg or load_config()
     for task_id in task_ids:
         payload = settle_task(task_id, client_factory, cfg=cfg)
         if payload is None:
@@ -230,7 +324,7 @@ def settle_pending(client_factory, cfg=None, min_age_s: float = 0.0) -> dict:
             failed += 1
         else:
             settled += 1
-    return {"settled": settled, "failed": failed, "remaining": len(unsettled_task_ids())}
+    return {"settled": settled, "failed": failed, "remaining": len(unsettled_task_ids(cfg=cfg))}
 
 
 def _loop(client_factory, interval: float, stop: threading.Event | None) -> None:
@@ -242,6 +336,7 @@ def _loop(client_factory, interval: float, stop: threading.Event | None) -> None
         else:
             time.sleep(interval)
         try:
+            recover_orphaned_tasks()
             settle_pending(client_factory)
         except Exception:  # noqa: BLE001 - 后台线程崩了没人会发现，绝不能裸奔
             logger.warning("后台结算异常", exc_info=True)
@@ -263,13 +358,15 @@ def start_settler(
 
     def first_pass() -> None:
         try:
+            recovered = recover_orphaned_tasks()
             result = settle_pending(client_factory)
         except Exception:  # noqa: BLE001
             logger.warning("启动对账异常", exc_info=True)
             return
-        if result["settled"] or result["failed"]:
+        if recovered or result["settled"] or result["failed"]:
             logger.info(
-                "启动对账：补结算 %d 个任务，%d 个待重试，仍有 %d 个未结算",
+                "启动对账：恢复 %d 个无终态任务，补结算 %d 个任务，%d 个待重试，仍有 %d 个未结算",
+                recovered,
                 result["settled"],
                 result["failed"],
                 result["remaining"],

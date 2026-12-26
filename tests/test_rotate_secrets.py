@@ -75,10 +75,37 @@ def test_backup_dir_inside_repo_is_rejected(tmp_path):
     assert "仓库工作区" in str(exc.value)
 
 
-def test_backup_dir_outside_repo_is_created(tmp_path):
+@pytest.fixture
+def isolated_repo(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    root.mkdir()
+    monkeypatch.setattr(rs, "ROOT", root)
+    monkeypatch.setenv("PSLUYONG_ENV_BACKUP_DIR", str(tmp_path / "external"))
+    return root
+
+
+def test_backup_dir_outside_repo_is_created(tmp_path, isolated_repo):
     target = tmp_path / "bk"
     assert rs.resolve_backup_dir(str(target)) == target
     assert target.is_dir()
+
+
+def test_secret_files_private_and_exclusive(tmp_path, isolated_repo):
+    folder = rs.resolve_backup_dir(str(tmp_path / "private"))
+    target = folder / "record"
+    rs._write_private(target, "first")
+    with pytest.raises(FileExistsError):
+        rs._write_private(target, "second")
+    assert target.read_text(encoding="utf-8") == "first"
+    if rs.os.name == "nt":
+        import win32security
+
+        for path in (folder, target):
+            security = win32security.GetFileSecurity(str(path), win32security.DACL_SECURITY_INFORMATION)
+            assert security.GetSecurityDescriptorDacl().GetAceCount() == 1
+    else:
+        assert target.stat().st_mode & 0o777 == 0o600
+        assert folder.stat().st_mode & 0o777 == 0o700
 
 
 def test_write_atomic_leaves_no_temp_file(tmp_path):
@@ -89,8 +116,8 @@ def test_write_atomic_leaves_no_temp_file(tmp_path):
     assert [f.name for f in tmp_path.iterdir()] == [".env"]
 
 
-def test_dry_run_does_not_write(tmp_path, capsys):
-    env = tmp_path / ".env"
+def test_dry_run_does_not_write(isolated_repo, capsys):
+    env = isolated_repo / ".env"
     env.write_text(SAMPLE, encoding="utf-8")
     code = rs.main(["--env-file", str(env), "--dry-run"])
     assert code == 0
@@ -101,8 +128,8 @@ def test_dry_run_does_not_write(tmp_path, capsys):
     assert "old-secret" not in out
 
 
-def test_rotation_end_to_end(tmp_path, capsys):
-    env = tmp_path / ".env"
+def test_rotation_end_to_end(tmp_path, capsys, isolated_repo):
+    env = isolated_repo / ".env"
     env.write_text(SAMPLE, encoding="utf-8")
     bk = tmp_path / "backups"
 

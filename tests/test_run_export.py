@@ -62,7 +62,7 @@ class FakePSService:
         self.calls.append(("is_connected",))
         return self._connected
 
-    def connect(self, ps_path: str = ""):
+    def connect(self, ps_path: str = "", progid: str = ""):
         self.calls.append(("connect", ps_path))
         return (True, "") if self._connect_ok else (False, self.error)
 
@@ -75,7 +75,7 @@ class FakePSService:
 
     def document_info(self) -> dict:
         self.calls.append(("document_info",))
-        return {"width": self.size[0], "height": self.size[1], "mode": 3, "bits": 8}
+        return {"width": self.size[0], "height": self.size[1], "mode": 2, "bits": 8}
 
     def prepare_for_export(self):
         self.calls.append(("prepare_for_export",))
@@ -151,18 +151,31 @@ def _names(calls: list[tuple]) -> list[str]:
 def test_run_export_happy_path_produces_image_path(tmp_path, monkeypatch):
     svc = _install(monkeypatch, FakePSService())
 
-    result = run_export(_req(tmp_path))
+    phases = []
+    result = run_export(_req(tmp_path), on_phase=phases.append)
 
+    assert phases == ["connect", "open", "replace", "export", "check"]
     assert result.success is True
     assert result.image_path is not None
     assert result.image_path.name == "李四_基于深度学习的图像分割方法研究.jpg"
     assert result.image_path.parent == tmp_path / "out"
-    assert (tmp_path / "out").is_dir()  # 输出目录必须被创建出来
+    assert (tmp_path / "out").is_dir()  # 成品保存目录必须被创建出来
     assert result.message == ""
     assert result.duration_ms >= 0
     # 终态纪律：文档一定被关闭（save_changes=False，绝不覆盖员工模板）
     assert svc.closed_with == [False]
     assert "set_display_dialogs" in _names(svc.calls)
+
+
+@pytest.mark.parametrize("image, expected", [("valid", True), ("mismatch", False)])
+def test_psd_pixel_dimensions_override_photoshop_ruler_units(tmp_path, monkeypatch, image, expected):
+    import struct
+
+    svc = _install(monkeypatch, FakePSService(image=image))
+    svc.document_info = lambda: {"width": 20, "height": 15}
+    req = _req(tmp_path)
+    req.template_path.write_bytes(struct.pack(">4sH6xHIIHH", b"8BPS", 1, 3, 600, 800, 8, 3))
+    assert run_export(req).success is expected
 
 
 def test_run_export_skips_reconnect_when_ps_already_connected(tmp_path, monkeypatch):
@@ -253,7 +266,7 @@ def test_run_export_reports_unwritable_output_dir(tmp_path, monkeypatch):
     result = run_export(_req(tmp_path, output_dir=blocked))
 
     assert result.success is False
-    assert "无法创建输出目录" in result.message
+    assert "无法创建成品保存目录" in result.message
     assert svc.calls == []
 
 
@@ -356,7 +369,7 @@ def test_run_export_writes_to_temp_name_then_publishes(tmp_path, monkeypatch):
     assert exported_path.name.endswith(".psluyong-tmp.jpg"), exported_path.name
     assert exported_path.name != result.image_path.name
     assert result.image_path.exists(), "交付名必须在校验通过后才出现"
-    assert not exported_path.exists(), "临时文件不能留在输出目录里"
+    assert not exported_path.exists(), "临时文件不能留在成品保存目录里"
     assert list(_out(tmp_path).glob("*.psluyong-tmp*")) == []
 
 
@@ -472,7 +485,7 @@ def test_run_export_writes_to_temp_name_then_publishes(tmp_path, monkeypatch):
     assert exported_path.name.endswith(".psluyong-tmp.jpg"), exported_path.name
     assert exported_path.name != result.image_path.name
     assert result.image_path.exists(), "交付名必须在校验通过后才出现"
-    assert not exported_path.exists(), "临时文件不能留在输出目录里"
+    assert not exported_path.exists(), "临时文件不能留在成品保存目录里"
     assert list(_out(tmp_path).glob("*.psluyong-tmp*")) == []
 
 

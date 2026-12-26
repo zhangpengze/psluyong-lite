@@ -34,7 +34,8 @@ def _submit(client, make_image, ip="10.0.0.1", title="标题"):
         "/api/v1/records",
         data={
             "employee_name": "张三",
-            "template_name": "录用通知模板",
+            "template_name": "教育研究",
+            "journal_name": "教育研究",
             "author": "李四",
             "title": title,
             "status": "success",

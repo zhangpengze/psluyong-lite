@@ -1,0 +1,124 @@
+{% extends "base.html" %}
+{% set active = "health" %}
+{% block title %}同步与数据核对{% endblock %}
+{% block content %}
+<div id="health-panel">
+<div class="page-head">
+  <div><h1>同步与数据核对</h1><div class="sub">检查时间 {{ now|localtime('%Y-%m-%d %H:%M:%S') }} · 每分钟更新</div></div>
+  <div class="actions">
+    <span class="tag {{ 'bad' if result.differences else 'ok' if result.total else 'mute' }}">
+      {{ '入库统计有差异' if result.differences else '入库统计一致' if result.total else '暂无入库记录' }}
+    </span>
+    <span class="tag {{ 'bad' if critical else 'warn' if attention else 'mute' }}">
+      {{ '同步异常' if critical else '同步待核查' if attention else '有积压待确认' if waiting else '等待设备上报' if not online else '暂无同步预警' }}
+    </span>
+    <a id="health-refresh" class="btn ghost" href="{{ url_for('web.data_health', days=days) }}">重新检查</a>
+  </div>
+</div>
+<div id="system-status" class="mb-14" aria-label="系统运行状态">
+  {{ system_html|safe }}
+</div>
+<div class="flash info" id="stale-check" role="status" hidden>更新失败，当前保留上次检查结果。请稍后重新检查。</div>
+<div class="kpi-row period-kpis mb-14">
+  {% for key,label in [('pending','待上传'),('dead','需处理'),('unsynced','记录待保存')] %}
+  <div class="kpi"><div class="label">{{ label }} · 在线设备</div>
+    <div class="value {{ 'health-critical' if key == 'dead' and counts[key] else 'health-attention' if key == 'unsynced' and counts[key] }}">{{ counts[key] if online else '未知' }}</div>
+    {% if unconfirmed[key] %}<div class="hint">另有 {{ unconfirmed[key] }} 条待重新确认</div>{% endif %}</div>
+  {% endfor %}
+  <div class="kpi"><div class="label">已填代理的记录占比 · {{ '今天' if days == 1 else '近 %d 天'|format(days) }}</div>
+    <div class="value">{{ result.coverage|string ~ '%' if result.total else '暂无' }}</div></div>
+</div>
+<section class="card mb-14" id="device-summary">
+  <h2 class="sync-heading">客户端同步 <span class="card-meta">在线 {{ online }} / 在用 {{ enrolled }} 组</span>
+    {% if devices %}<label><input type="checkbox" id="issues-only" {{ 'disabled' if not attention }}> 只看待核查 {{ attention }} 组</label>{% endif %}
+  </h2>
+  {% if devices %}
+  <p class="health-note">按员工与设备组合统计已上报的队列。同一设备切换姓名会单独计数。暂离或离线时保留上次读数，等待重新确认。待上传达到 30 分钟提醒，24 小时标红。</p>
+  {% for key,title in [('main',''),('quiet','近期无积压'),('offline','上次无积压的离线设备'),('history','历史设备 · 30 天未连接'),('retired','已归档 · 再次上报自动恢复')] %}
+  {% set rows = groups[key] %}
+  {% if rows %}
+  {% if title %}<details class="health-note quiet-group" id="group-{{ key }}"><summary>{{ title }} · {{ rows|length }} 组</summary>{% endif %}
+  <div class="table-wrap"><table class="sync-list">
+    <thead><tr><th>员工 / 设备</th><th>连接</th><th>待上传</th><th>需处理</th><th>记录待保存</th><th>最近上报</th><th>最近记录入库</th></tr></thead>
+    <tbody>{% for row in rows %}
+    {% set d = row.device %}
+    {% set last = latest.get((d.employee, d.machine)) %}
+    <tr data-issue="{{ 1 if row.level else 0 }}"><td>{{ d.employee }} · {{ d.machine }} <small>{{ d.device[:6] }}</small>
+      {% if row.duplicate %}<small>同名设备 · 请核对</small>{% endif %}
+      {% if key in ('offline','history','retired') %}
+      <form method="post" action="{{ url_for('web.device_status') }}">
+        <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+        <input type="hidden" name="device" value="{{ d.device }}">
+        <input type="hidden" name="days" value="{{ days }}">
+        <button class="btn ghost sm" name="action" value="{{ 'restore' if d.retired else 'retire' }}">{{ '恢复监测' if d.retired else '归档设备条目' }}</button>
+      </form>
+      {% endif %}</td>
+      <td><span class="tag {{ 'ok' if row.state == '在线' else 'mute' }}">{{ row.state }}</span>
+        {% if key == 'main' and row.state != '在线' %}<span class="queue-age">上次读数 · 待确认</span>{% endif %}</td>
+      <td class="{{ 'health-critical' if d.pending_age and d.pending_age >= 86400 else 'health-attention' if d.pending_age and d.pending_age >= 1800 }}">{{ d.pending }}
+        {% if d.pending %}<span class="queue-age">{% if d.pending_age is none %}时长未知{% elif d.pending_age >= 86400 %}最久 {{ d.pending_age // 3600 }} 小时{% elif d.pending_age >= 60 %}最久 {{ d.pending_age // 60 }} 分钟{% else %}不足 1 分钟{% endif %}</span>{% endif %}
+      </td>
+      <td class="{{ 'health-critical' if d.dead }}">{{ d.dead }}</td>
+      <td class="{{ 'health-attention' if d.unsynced }}">{{ d.unsynced }}</td>
+      <td>{{ d.seen|localtime('%Y-%m-%d %H:%M') }}</td><td>{{ '无法区分' if row.duplicate or d.retired else last|localtime('%Y-%m-%d %H:%M') if last else '暂无' }}</td>
+    </tr>{% endfor %}</tbody>
+  </table></div>
+  {% if title %}</details>{% endif %}
+  {% elif not title %}<p>已上报的队列暂无积压。</p>{% endif %}
+  {% endfor %}
+  <p class="health-note">最近记录入库按员工名和设备名匹配。标记为「需处理」的记录请在客户端检查原因。</p>
+  {% else %}<p>尚未收到队列上报。客户端升级并连接后才可确认待上传数量。</p>{% endif %}
+  {% if unseen %}<details class="health-note" id="group-unseen"><summary>近 7 天有入库但未匹配到上报的员工与设备 · {{ unseen|length }} 组</summary>
+    {% for emp,machine in unseen %}<div>{{ emp }} · {{ machine }}</div>{% endfor %}
+  </details>{% endif %}
+</section>
+<div class="page-head" id="check-period">
+  <div><h2>入库数据核对</h2><div class="sub">{{ start }} 至 {{ end }} · 不含已删除记录和本地队列</div></div>
+  <nav class="quick-ranges" aria-label="核对日期">
+    {% for n,label in [(1,'今天'),(7,'近 7 天'),(30,'近 30 天')] %}
+    <a class="chip {{ 'active' if days == n }}" href="{{ url_for('web.data_health', days=n, _anchor='check-period') }}" {% if days == n %}aria-current="page"{% endif %}>{{ label }}</a>
+    {% endfor %}
+  </nav>
+</div>
+<div class="health-grid mb-14">
+  <section class="card">
+    <h2>已入库记录统计核对 <a class="card-meta" href="{{ url_for('web.records', start=start, end=end) }}">明细 {{ result.total }} 条</a></h2>
+    {% for title,ok in result.checks.items() %}
+    <div class="health-line">{{ title }}<span class="tag {{ 'bad' if not ok else 'ok' if result.total else 'mute' }}">{{ '有差异' if not ok else '一致' if result.total else '暂无数据' }}</span></div>
+    {% endfor %}
+  </section>
+  <section class="card">
+    <h2>五项齐全的记录占比 <span class="card-meta">{{ result.score|string ~ '%' if result.total else '暂无数据' }}</span></h2>
+    {% if result.total %}<progress class="coverage" value="{{ result.score }}" max="100" aria-label="五项齐全的记录占比"></progress>{% endif %}
+    <p class="health-note">员工、所属期刊、作者、标题、合作代理五项齐全比例，不代表内容准确率。缺项 {{ result.incomplete }} 条，未填代理不触发同步预警。</p>
+    <a class="health-line" href="{{ url_for('web.records', start=start, end=end, unassigned=1) }}">未填合作代理 <b>{{ result.missing }} 条 ›</b></a>
+    <a class="health-line" href="{{ url_for('web.generation_issues') }}">生成异常 <b>独立查看 ›</b></a>
+    <a class="health-line" href="{{ url_for('partners.index', manage=1, start=start, end=end) }}">疑似同名代理 <b>{{ result.similar|length }} 组 ›</b></a>
+    {% for group in result.similar %}<p class="health-note">{{ group|join(' / ') }}</p>{% endfor %}
+  </section>
+</div>
+<section class="card" id="daily-history">
+  <h2>每日入库核对 <span class="card-meta">每天 09:00 核对前一日 · 结果以核对时为准</span></h2>
+  {% if not history or history[0].day != yesterday %}
+  <p class="health-note">{{ yesterday }} ·
+    {% if not daily_check_scheduled %}<span class="tag mute">定时核对未启用</span> 当前统计仍可手动检查
+    {% elif business_hour < 9 %}等待定时核对
+    {% elif business_hour < 10 %}尚未返回结果
+    {% else %}<span class="tag bad">核对已逾期</span> 请检查定时任务和服务日志
+    {% endif %}
+  </p>
+  {% endif %}
+  {% for run in history %}
+  <div class="health-line">
+    <a href="{{ url_for('web.records', start=run.day, end=run.day) }}">{{ run.day }}{% if not run.result.execution_error %} · {{ run.result.total }} 条{% endif %}</a>
+    <span>{{ run.checked|localtime('%m-%d %H:%M') }}</span>
+    {% if run.result.execution_error %}
+    <span class="tag bad">核对失败，请检查服务日志</span>
+    {% else %}
+    <span class="tag {{ 'bad' if run.result.differences else 'ok' if run.result.total else 'mute' }}">{{ run.result.differences|join('、') ~ '有差异' if run.result.differences else '一致' if run.result.total else '无记录' }}</span>
+    {% endif %}
+  </div>
+  {% endfor %}
+</section>
+</div>
+{% endblock %}

@@ -1,7 +1,7 @@
 /**
  * 表单草稿（localStorage）
  *
- * 录用页的作者/标题/合作伙伴/模板定时存本地，员工中途关掉软件、
+ * 投稿页的作者/标题/合作代理/模板定时存本地，员工中途关掉软件、
  * 甚至误触关闭，下次打开都能接着填。比参考项目的 sidecar RPC 方案
  * 更轻：不新增后端接口，刷新页面同样有效。
  *
@@ -36,7 +36,23 @@ export function useDraft<T extends object>(name: string, source: () => T): Draft
     }
   }
 
+  function cancelPending() {
+    window.clearTimeout(timer)
+    timer = undefined
+  }
+
+  function flush() {
+    if (timer === undefined) return
+    cancelPending()
+    try {
+      localStorage.setItem(key, JSON.stringify(source()))
+    } catch {
+      /* 存储写满或禁用时不阻断录入 */
+    }
+  }
+
   function clear() {
+    cancelPending()
     try {
       localStorage.removeItem(key)
     } catch {
@@ -48,18 +64,16 @@ export function useDraft<T extends object>(name: string, source: () => T): Draft
     source,
     () => {
       window.clearTimeout(timer)
-      timer = window.setTimeout(() => {
-        try {
-          localStorage.setItem(key, JSON.stringify(source()))
-        } catch {
-          /* 存储写满/禁用时静默：草稿是体验优化，不是功能依赖 */
-        }
-      }, DEBOUNCE_MS)
+      timer = window.setTimeout(flush, DEBOUNCE_MS)
     },
-    { deep: true },
+    { deep: true, flush: 'sync' },
   )
 
-  onUnmounted(() => window.clearTimeout(timer))
+  window.addEventListener('pagehide', flush)
+  onUnmounted(() => {
+    window.removeEventListener('pagehide', flush)
+    flush()
+  })
 
   return { load, clear }
 }

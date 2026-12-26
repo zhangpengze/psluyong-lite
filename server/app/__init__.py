@@ -44,6 +44,8 @@ def create_app(config_object: type = Config) -> Flask:
     with app.app_context():
         from .migrations import init_database
 
+        # create_all 不会升级已经存在的表。业务数据需要长期保留，因此启动时
+        # 只执行向后兼容的补列/索引校正，不清库也不猜改历史值。
         init_database(app)
 
     _register_filters(app)
@@ -79,6 +81,8 @@ def _register_security_headers(app: Flask) -> None:
     onclick，直接上 script-src 'self' 会整页白屏，等内联脚本外置后再加。
     """
     app.jinja_env.globals["asset_version"] = lambda: _asset_version(app)
+    from .runtime import runtime_info
+    app.jinja_env.globals["runtime_identity"] = lambda: runtime_info()
 
     @app.after_request
     def _security_headers(resp):
@@ -130,6 +134,16 @@ def _register_filters(app: Flask) -> None:
 
 
 def _register_error_handlers(app: Flask) -> None:
+    @app.errorhandler(400)
+    def bad_request(error):
+        description = str(getattr(error, "description", "") or "")
+        # Werkzeug 默认的英文说明不直接展示给业务用户；已有中文 abort 说明则保留。
+        if not any(ord(char) > 127 for char in description):
+            description = "请求参数有误，请检查后重试"
+        if request.path.startswith("/api/"):
+            return jsonify({"ok": False, "error": description}), 400
+        return render_template("error.html", code=400, message=description), 400
+
     @app.errorhandler(413)
     def too_large(_e):
         limit_mb = max(1, int(app.config["MAX_CONTENT_LENGTH"] / 1024 / 1024))

@@ -1,59 +1,51 @@
-"""日报接口：预览与手动触发"""
+"""日报接口：手动生成数据库存档。"""
 
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime
+from datetime import date
 
 from flask import Blueprint, current_app, jsonify, request
 
 from ..audit import log_action
-from ..auth import admin_required, api_or_session, csrf_protect
+from ..auth import admin_required, csrf_protect
 from ..timeutil import business_today
 
 bp = Blueprint("reports_api", __name__, url_prefix="/api/v1/reports")
 logger = logging.getLogger(__name__)
 
 
-def _parse_day(value: str | None) -> date:
-    if not value:
+def _parse_day(value: str | None) -> date | None:
+    if value is None:
         return business_today()
     try:
-        return datetime.strptime(value, "%Y-%m-%d").date()
-    except ValueError:
-        return business_today()
-
-
-@bp.get("/preview")
-@api_or_session
-def preview():
-    """只看内容，不落盘不推送"""
-    from bot.report import build_daily_report
-
-    day = _parse_day(request.args.get("date"))
-    content = build_daily_report(current_app, day)
-    return jsonify({"ok": True, "date": day.isoformat(), "content": content})
+        day = date.fromisoformat(value)
+        return day if date(1900, 1, 1) <= day <= business_today() else None
+    except (TypeError, ValueError):
+        return None
 
 
 @bp.post("/run")
 @admin_required
 @csrf_protect
 def run():
-    """手动生成并推送（补跑某天日报时用）
-
-    force=True：这是"我要现在再推一次"的显式动作，必须绕过幂等闸门——
-    否则刚推过的那天点了按钮什么都没发生，看起来像坏了。
-    """
+    """手动生成并写入数据库存档。"""
     from bot.report import run_daily
+    from bot.report_store import ReportBusy
 
-    payload = request.get_json(silent=True) or {}
-    day = _parse_day(payload.get("date"))
-    push = bool(payload.get("push", True))
-
-    result = run_daily(current_app, day, push=push, record_status=push, force=push)
-    logger.info("手动触发日报 date=%s push=%s result=%s", day, push, result["message"])
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify(ok=False, error="请提供日报日期和操作"), 400
+    day = _parse_day(payload.get("date", business_today().isoformat()))
+    if day is None or ("date" in payload and payload["date"] is None):
+        return jsonify(ok=False, error="请选择有效的日报日期"), 400
+    try:
+        result = run_daily(current_app, day, wait=False)
+    except ReportBusy as exc:
+        return jsonify(ok=False, error=str(exc)), 409
+    logger.info("手动存档日报 date=%s result=%s", day, result["message"])
     log_action(
-        "push_report" if push else "run_report",
+        "run_report",
         target=day.isoformat(),
         detail=result["message"],
     )

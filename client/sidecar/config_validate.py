@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 
-from .config_schema import ClientConfig, clean_partners
+from .config_schema import ClientConfig, clean_journal_presets, clean_partners, clean_template_catalog
 
 
 # ========== 写入校验 ==========
@@ -22,6 +22,7 @@ from .config_schema import ClientConfig, clean_partners
 
 _INT_RANGES: dict[str, tuple[int, int]] = {
     "jpg_quality": (1, 12),
+    "notice_duration_ms": (1500, 10000),
 }
 # 六个数都是窗口坐标：可以是任意整数，-1 表示"未记录"
 _INT_ANY: set[str] = {
@@ -37,20 +38,25 @@ _STR_LIMITS: dict[str, int] = {
     "api_key": 256,
     "employee_name": 100,
     "ps_path": 512,
+    "ps_progid": 64,
     "output_dir": 512,
+    "backup_dir": 512,
     "template_dir": 512,
     "author_placeholder": 64,
     "title_placeholder": 64,
     "last_template_id": 255,
     "last_partner": 100,
-    "last_author": 200,
 }
 _ENUMS: dict[str, set[str]] = {
-    "theme": {"dark", "light"},
+    "theme": {"dark", "light", "system"},
+    "notice_position": {"center", "top", "bottom_right"},
     "filename_rule": {"author", "author_title"},
     "dock_side": {"", "left", "right", "top"},
 }
-_BOOLS: set[str] = {"auto_clear", "always_on_top", "auto_dock", "close_to_tray"}
+_BOOLS: set[str] = {
+    "auto_clear", "backup_enabled", "always_on_top", "auto_dock", "close_to_tray",
+    "notice_enabled", "setup_wizard_done",
+}
 
 
 def _as_int(value: object) -> int | None:
@@ -124,8 +130,31 @@ def sanitize_config_patch(payload: object) -> tuple[dict, list[str]]:
         elif key == "partners":
             if not isinstance(value, list):
                 errors.append("partners 必须是字符串数组")
+            elif any(not isinstance(item, str) for item in value):
+                errors.append("partners 只能包含字符串")
+            elif any(len(item.strip()) > 100 for item in value):
+                errors.append("partners 中每个名称不能超过 100 字")
+            elif len({item.strip() for item in value if item.strip()}) > 200:
+                errors.append("partners 最多保存 200 个名称")
             else:
                 clean[key] = clean_partners(value)
+
+        elif key == "template_catalog":
+            if not isinstance(value, dict):
+                errors.append("template_catalog 必须是对象")
+            else:
+                clean[key] = clean_template_catalog(value)
+        elif key == "journal_presets":
+            if not isinstance(value, list):
+                errors.append("journal_presets 必须是字符串数组")
+            elif any(not isinstance(item, str) for item in value):
+                errors.append("journal_presets 只能包含字符串")
+            elif any(len(item.strip()) > 200 for item in value):
+                errors.append("journal_presets 中每个名称不能超过 200 字")
+            elif len({item.strip().casefold() for item in value if item.strip()}) > 200:
+                errors.append("journal_presets 最多保存 200 个名称")
+            else:
+                clean[key] = clean_journal_presets(value)
 
         elif key in _ENUMS:
             allowed = _ENUMS[key]
@@ -138,8 +167,14 @@ def sanitize_config_patch(payload: object) -> tuple[dict, list[str]]:
         elif key in _STR_LIMITS:
             if not isinstance(value, str):
                 errors.append(f"{key} 必须是字符串")
+            elif len(value.strip()) > _STR_LIMITS[key]:
+                errors.append(f"{key} 不能超过 {_STR_LIMITS[key]} 字符")
+            elif key == "ps_progid" and value.strip() and not re.fullmatch(
+                r"Photoshop\.Application\.\d{1,4}", value.strip()
+            ):
+                errors.append("ps_progid 只能是 Photoshop.Application.数字 或留空")
             else:
-                clean[key] = value.strip()[: _STR_LIMITS[key]]
+                clean[key] = value.strip()
 
         else:
             # 新增了 dataclass 字段却忘了在这里登记：宁可报错，
@@ -184,9 +219,21 @@ def _coerce_config(raw: dict) -> tuple[dict, list[str]]:
 
         if key == "partners":
             if isinstance(value, list):
-                clean[key] = value
+                if not all(isinstance(item, str) for item in value):
+                    problems.append("partners 含非字符串项，已丢弃无效项")
+                clean[key] = clean_partners(value)
             else:
                 problems.append("partners 不是数组，已用空名单")
+        elif key == "template_catalog":
+            if isinstance(value, dict):
+                clean[key] = clean_template_catalog(value)
+            else:
+                problems.append("template_catalog 不是对象，已用空目录")
+        elif key == "journal_presets":
+            if isinstance(value, list):
+                clean[key] = clean_journal_presets(value)
+            else:
+                problems.append("journal_presets 不是数组，已用空名单")
         elif key in _BOOLS:
             if isinstance(value, bool):
                 clean[key] = value
@@ -217,7 +264,16 @@ def _coerce_config(raw: dict) -> tuple[dict, list[str]]:
         elif key in _STR_LIMITS:
             if isinstance(value, str):
                 # 去掉首尾空白：API Key 后面多一个空格是最经典的"Key 明明对却 401"
-                clean[key] = value.strip()[: _STR_LIMITS[key]]
+                trimmed = value.strip()
+                if len(trimmed) > _STR_LIMITS[key]:
+                    problems.append(f"{key} 超过 {_STR_LIMITS[key]} 字符，已用默认值")
+                elif key == "ps_progid" and trimmed and not re.fullmatch(
+                    r"Photoshop\.Application\.\d{1,4}", trimmed
+                ):
+                    problems.append(f"{key} 不是合法的版本标识（{trimmed!r}），已改回自动")
+                    clean[key] = ""
+                else:
+                    clean[key] = trimmed
             else:
                 problems.append(f"{key} 不是字符串（{value!r}），已用默认值")
         elif isinstance(value, str):

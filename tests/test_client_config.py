@@ -18,6 +18,7 @@ import pytest
 
 from client.sidecar import config as cfgmod
 from client.sidecar.config import ClientConfig, load_config, save_config, update_config
+from client.sidecar.config_validate import sanitize_config_patch
 
 
 @pytest.fixture()
@@ -219,11 +220,29 @@ def test_unknown_keys_ignored(cfgfile):
     assert load_config().api_key == "k1"
 
 
+def test_removed_notice_sound_is_not_silently_accepted():
+    clean, errors = sanitize_config_patch({"notice_sound": True})
+    assert clean == {}
+    assert any("未知配置项 notice_sound" in error for error in errors)
+
+
+def test_legacy_notice_sound_is_ignored_on_read(cfgfile):
+    _write(cfgfile, {"api_key": "k1", "notice_sound": True})
+    assert load_config().api_key == "k1"
+
+
 def test_normalization_still_applied_after_load(cfgfile):
     _write(cfgfile, {"output_dir": "C://Users//张三//期刊录用", "partners": ["甲", " 甲 ", ""]})
     cfg = load_config()
     assert cfg.output_dir == "C:/Users/张三/期刊录用"
     assert cfg.partners == ["甲"]
+
+
+def test_backup_config_is_normalized_and_type_checked(cfgfile):
+    _write(cfgfile, {"backup_enabled": True, "backup_dir": "D://成品备份//归档"})
+    cfg = load_config()
+    assert cfg.backup_enabled is True
+    assert cfg.backup_dir == "D:/成品备份/归档"
 
 
 # ==================== 并发 ====================

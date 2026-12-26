@@ -1,0 +1,196 @@
+.directory {
+  --radius: 8px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.directory .card { padding: 16px; min-width: 0; }
+.directory h2 { gap: 8px; flex-wrap: wrap; }
+.directory .kpi-row, .movement-grid, .profile-grid {
+  display: grid; gap: 14px; grid-template-columns: repeat(2,minmax(0,1fr)); margin-bottom: 14px;
+}
+.profile-grid { grid-template-columns: minmax(0,2fr) minmax(260px,1fr); }
+.directory .kpi-row { grid-template-columns: repeat(4,minmax(0,1fr)); }
+.directory .kpi { padding: 16px; }
+.directory .kpi:first-child .value { color: var(--primary); }
+.directory .positive { color: var(--green); }
+.directory .negative { color: var(--red); }
+.movement {
+  display: grid; align-items: center; gap: 10px; padding: 8px 4px;
+  grid-template-columns: 20px minmax(0,1fr) 20% auto 48px;
+}
+.movement:hover { background: var(--card-sub); text-decoration: none; }
+.movement span { color: var(--text); }
+.movement small { color: var(--muted); }
+.movement small:last-of-type { min-width: 75px; text-align: right; }
+.movement b { text-align: right; }
+.movement meter { width: 100%; height: 12px; border: none; background: transparent; color: inherit; }
+.movement meter::-webkit-meter-bar { background: var(--line); border: none; }
+.movement meter::-webkit-meter-optimum-value { background: currentColor; }
+.movement meter::-moz-meter-bar { background: currentColor; }
+.directory-tools, .directory form, .directory .links {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+}
+.directory-tools { justify-content: space-between; margin-bottom: 14px; }
+.directory-tools h2 { margin: 0; }
+.directory :is(input,select) { min-width: 0; max-width: 100%; padding: 6px 9px; }
+.directory .table-wrap table { min-width: 0; }
+.partner-analysis > summary {
+  cursor: pointer; font-weight: 650; color: var(--text-strong); list-style: none;
+  min-height: 44px; display: flex; align-items: center;
+}
+.directory .partner-analysis { margin-bottom:14px; }
+.partner-analysis > summary::-webkit-details-marker { display: none; }
+.partner-analysis > summary::before { content: "+"; color: var(--primary); margin-right: 8px; font-weight: 700; }
+.partner-analysis[open] > summary::before { content: "−"; }
+.partner-analysis[open] > summary { margin-bottom: var(--space-3); }
+.directory :is(td,th):not(:first-child) { text-align: right; white-space: nowrap; padding-inline: 8px; }
+.alias-panel { margin: 12px 0; font-size: 13px; }
+.alias-panel summary { color: var(--primary); cursor: pointer; }
+.alias-panel form { padding-block: 10px; border-bottom: 1px solid var(--line); }
+.alias-panel label { display: grid; gap: 4px; max-width: 100%; }
+.alias-panel select { max-width: min(100%,320px); }
+.alias-panel form:first-of-type { align-items: end; }
+.directory dl { display: grid; grid-template-columns: auto 1fr; gap: 14px; }
+.directory dt { color: var(--muted); }
+.directory dd { margin: 0; text-align: right; }
+.directory .links { padding-top: 14px; border-top: 1px solid var(--line); gap: 16px; }
+.profile-grid .trend-svg { display: block; width: 100%; margin-top: 12px; }
+/* 逐日读数浮层：由 trend-readout.js 定位到当前命中圆上方。
+   宿主就是图所在的卡片，只加定位上下文，不改任何盒模型，图的位置保持原样。
+   touch-action 留给纵向滚动，横向拖动才用来读数，手机上不会卡住页面。 */
+.trend-readout-host { position: relative; }
+.trend-svg, .directory .comparison { cursor: crosshair; touch-action: pan-y; }
+.trend-readout {
+  position: absolute; top: 0; z-index: 3; transform: translateY(calc(-100% - 10px));
+  box-sizing: border-box; padding: 6px 10px; border-radius: 6px;
+  background: var(--card); color: var(--text); border: 1px solid var(--line);
+  box-shadow: var(--shadow); font-size: 12px; line-height: 1.5;
+  white-space: normal; overflow-wrap: anywhere; pointer-events: none;
+}
+/* 横向位置由脚本按图的盒子算好后收边，这里只管上下翻转。 */
+.trend-readout.is-below { transform: translateY(14px); }
+.trend-readout[hidden] { display: none; }
+.trend-svg [data-readout].is-active, .comparison [data-readout].is-active {
+  fill: var(--primary); stroke: var(--card); stroke-width: 2;
+}
+.trend-svg:focus-visible, .comparison:focus-visible { outline-offset: 4px; }
+.trend-svg text { fill: var(--muted); font-size: 12px; }
+.trend-svg .trend-val { fill: var(--text-strong); font-weight: 600; }
+.trend-grid { stroke: var(--line); }
+.trend-prev { fill: none; stroke: var(--muted); stroke-dasharray: 5 4; stroke-width: 1.5; }
+.trend-avg { stroke: var(--green); stroke-dasharray: 3 4; }
+.profile-grid .legend { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); }
+.legend-line { width: 16px; border-top: 2px solid var(--bar-to); }
+.legend-line.prev { border-top: 2px dashed var(--muted); }
+.directory .profile-editor { display: grid; grid-template-columns: 100px minmax(0,1fr) auto; }
+.profile-editor label { display: grid; gap: 5px; color: var(--muted); }
+.profile-editor label:last-of-type { grid-column: 1 / -1; }
+.profile-editor textarea { resize: vertical; font: inherit; color: var(--text); background: var(--card-sub); border: 1px solid var(--line); padding: 10px; border-radius: 6px; }
+.profile-note { white-space: pre-wrap; }
+.partner-tags { display: block; color: var(--muted); margin-left: 22px; }
+.watch-rule { color: var(--muted); font-size: 13px; }
+.directory .comparison { width: 100%; max-height: 330px; }
+.comparison text { font-size: 12px; fill: var(--muted); }
+.directory .series-1 { color: var(--primary); }
+.directory .series-2 { color: var(--green); }
+.directory .series-3 { color: var(--orange); }
+.directory .series-4 { color: var(--red); }
+/* 两家每日数量相同时折线会完全重合，后画的盖住先画的，图上只剩一条线，
+   看着像"另一家没有数据"。给第 2 条起加不同节奏的虚线：重叠时两种颜色
+   交替露出，一眼能看出是两条线。图例链接同步带上同一段虚线。 */
+.directory .comparison polyline.series-2 { stroke-dasharray: 8 5; }
+.directory .comparison polyline.series-3 { stroke-dasharray: 2 4; stroke-linecap: round; }
+.directory .comparison polyline.series-4 { stroke-dasharray: 12 4 2 4; }
+.directory .links a[class*="series-"]::before {
+  content: ""; display: inline-block; width: 18px; margin-right: 6px;
+  vertical-align: middle; border-top: 2px solid currentColor;
+}
+.directory .links a.series-2::before { border-top-style: dashed; }
+.directory .links a.series-3::before { border-top-style: dotted; }
+.directory .links a.series-4::before { border-top-style: dashed; }
+.directory .compare-table th:not(:first-child) { white-space: normal; min-width: 88px; }
+.compare-table td:first-child { white-space: nowrap; }
+@media (max-width: 1100px) {
+  .directory .kpi-row { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .movement { grid-template-columns: 16px minmax(0,1fr) auto 40px; gap: 6px; }
+  .movement meter { display: none; }
+}
+@media (max-width: 850px) {
+  .directory .compare-table th:not(:first-child) { min-width: 0; }
+  .compare-label { display: block; font-weight: 400; font-size: var(--fs-mini); line-height: 1.35; overflow-wrap: anywhere; }
+  .directory .compare-table th:not(:first-child) { max-width: 128px; }
+  .comparison text { font-size: 18px; }
+  .directory .profile-editor { grid-template-columns: 80px minmax(0,1fr); }
+  .directory .profile-editor button { grid-column: 1 / -1; }
+  .directory .quick-ranges { gap: 4px; }
+  .directory .chip { flex: 1; text-align: center; padding-inline: 3px; font-size: 12px; white-space: nowrap; }
+  .directory .trend-lbl, .directory .trend-ylbl { font-size: 15px; }
+  .movement-grid, .profile-grid { grid-template-columns: minmax(0,1fr); }
+  .directory .card, .directory .kpi { padding: 12px; }
+  .directory-tools form { width: 100%; }
+  .directory-tools input[type=search] { flex: 1 1 120px; }
+  .directory :is(th,td) { padding: 9px 4px !important; font-size: 12px; }
+  .directory .kpi .value { font-size: 23px; }
+}
+.directory-list { max-height: 65vh; overflow:auto; }
+@media (min-width:641px) {
+  #directory-mode { display:none; }
+}
+.directory-list :is(th,td):first-child { position:sticky; left:0; z-index:1; background:var(--card); min-width:175px; max-width:320px; box-shadow:1px 0 var(--line); white-space:normal; }
+.directory-list thead th { z-index:2; }
+.directory-list thead th:first-child { z-index:3; background:var(--card-sub); }
+.directory-list tbody tr:hover td { background:var(--card-sub); }
+.directory-list tr:has(:checked) td { background:color-mix(in srgb,var(--primary) 9%,var(--card)); }
+.directory-list .spark { margin-left:auto; }
+.monogram { display:inline-grid; place-items:center; width:24px; height:24px; margin-inline:4px; border-radius:6px; color:var(--primary); background:color-mix(in srgb,var(--primary) 10%,var(--card)); font-weight:600; }
+.column-menu { position:relative; }
+.column-menu summary { list-style:none; }
+.column-menu > div { position:absolute; top:100%; left:0; z-index:5; width:128px; background:var(--card); border:1px solid var(--line); border-radius:6px; padding:8px; box-shadow:var(--shadow); }
+.column-menu label { display:flex; padding:5px; gap:6px; cursor:pointer; }
+@media(max-width:760px) {
+  .directory-list .monogram { display:none; }
+  .directory-list :is(th,td):first-child { min-width:135px; max-width:150px; }
+  .column-menu > div { left:auto; right:0; }
+  .directory-tools { display:grid; grid-template-columns:minmax(0,1fr) auto auto; gap:8px; align-items:center; }
+  .directory-tools h2 { grid-column:1; }
+  .directory-tools .column-menu { grid-column:2; }
+  .directory-tools #compare-btn { grid-column:3; justify-self:end; }
+  .directory-tools form { grid-column:1 / -1; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; width:100%; }
+  .directory-tools form > input[type=search] { grid-column:1 / -1; width:100%; }
+  .directory-tools form > select { width:100%; }
+  .directory-tools form > label { min-height:44px; display:inline-flex; align-items:center; gap:6px; }
+  .directory-tools form > .btn { grid-column:1 / -1; min-height:44px; }
+  .directory-tools form > a { grid-column:1 / -1; justify-self:center; min-height:36px; display:inline-flex; align-items:center; }
+  .directory-tools :is(input:not([type=checkbox]), select) { min-height:44px; }
+  .directory-list .compare-check { display:inline-grid; place-items:center; width:44px; height:44px; margin:-9px 0 -9px -4px; vertical-align:middle; cursor:pointer; }
+  .directory-tools .column-menu label { min-height:44px; align-items:center; }
+}
+
+.partner-windows {display:grid; grid-template-columns:repeat(auto-fit,minmax(155px,1fr)); gap:10px; margin:18px 0}
+.partner-windows div {padding:12px; background:var(--card-sub); border-radius:8px}
+.partner-windows small {display:block; margin-top:5px; color:var(--muted);font-size:12px}
+.mix-line {display:flex;justify-content:space-between;flex-wrap:wrap; gap:6px 15px;padding:9px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+
+.tpl-analysis .report-date {display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:12px 0}
+.tpl-analysis .heat {overflow:auto;max-height:65vh}
+.heat :is(th,td):first-child {position:sticky;left:0;background:var(--card);z-index:1;white-space:normal;min-width:110px;max-width:210px;overflow-wrap:anywhere}
+.heat thead th {position:sticky;top:0;z-index:2;background:var(--card-sub)}
+.heat thead th:first-child {z-index:3;background:var(--card-sub)}
+.heat td[style] {background:color-mix(in srgb,var(--primary) var(--heat),var(--card)); text-align:center}
+.heat td[style] a {display:block;color:var(--text);font-weight:600}
+.heat th:has(a) {white-space:normal;min-width:100px;overflow-wrap:anywhere}
+.tpl-analysis h1 {overflow-wrap:anywhere}
+
+.tpl-analysis > .card {margin-bottom:14px}
+.tpl-analysis .movement-grid {align-items:start}
+.directory .heat th,.directory .heat td {white-space:nowrap}
+.directory .heat th:first-child,.directory .heat td:first-child {white-space:normal}
+@media(max-width:760px){
+  .tpl-analysis .report-date input[type=date] {width:calc(50% - 18px);max-width:none;flex:none;padding:7px 3px}
+  .tpl-analysis .report-date input[type=search] {flex:1 1 150px}
+  .tpl-analysis .report-date button {min-height:38px}
+}
+.directory-list th button {border:0;background:transparent;color:inherit;font:inherit;padding:0;white-space:nowrap;cursor:pointer}
+.directory-list th button::after {content:' ↕';color:var(--muted)}
+.directory-list th[aria-sort=ascending] button::after {content:' ↑';color:var(--primary)}
+.directory-list th[aria-sort=descending] button::after {content:' ↓';color:var(--primary)}

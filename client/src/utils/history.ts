@@ -60,7 +60,7 @@ interface DateGroup<T> {
  * 旧版只有「10月18日」，跨年后同一天分不清哪年——而分组标签正是员工
  * 判断"这是哪一批"的唯一锚点。
  */
-export function groupByDate<T extends { created_at: string }>(
+export function groupByDate<T extends { created_at: string; work_date?: string }>(
   items: T[],
   today: Date = new Date(),
 ): DateGroup<T>[] {
@@ -71,7 +71,8 @@ export function groupByDate<T extends { created_at: string }>(
 
   const map = new Map<string, T[]>()
   for (const item of items) {
-    const key = dateKey(item.created_at)
+    // 补传时间可能跨天，分组和点选日期必须沿用查询接口的工作日。
+    const key = item.work_date || dateKey(item.created_at)
     const bucket = map.get(key)
     if (bucket) bucket.push(item)
     else map.set(key, [item])

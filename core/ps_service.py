@@ -44,11 +44,11 @@ class PSService:
         return cls._instance
 
     # ========== 连接管理 ==========
-    def connect(self, ps_path: str = "") -> Tuple[bool, str]:
+    def connect(self, ps_path: str = "", progid: str = "") -> Tuple[bool, str]:
         """连接 Photoshop，返回 (是否成功, 错误信息)"""
         try:
             self._ps_path = ps_path
-            self._connector.connect(ps_path)
+            self._connector.connect(ps_path, progid)
             return True, ""
         except FileNotFoundError as e:
             return False, f"Photoshop 路径不存在: {e}"
@@ -74,7 +74,7 @@ class PSService:
             except Exception as e:  # noqa: BLE001 - 断开链路不允许抛错
                 logger.warning("断开时关闭文档失败（PS 里可能还开着）: %s", e)
             self._current_document = None
-        self._connector.app = None
+        self._connector.disconnect()
 
     # ========== 文档操作 ==========
     def open_document(self, template_path: Path) -> Tuple[bool, str]:
@@ -117,7 +117,7 @@ class PSService:
             self._current_document = None
 
     def set_display_dialogs(self, mode: int = 3) -> None:
-        """1=仅错误 2=全部 3=不显示"""
+        """1=全部 2=仅错误 3=不显示"""
         self._connector.set_display_dialogs(mode)
 
     # ========== 文本替换 ==========
@@ -172,28 +172,20 @@ class PSService:
             return False, "没有打开的文档"
 
         try:
-            import win32com.client  # 局部导入：非 Windows 环境不会走到这里
+            from .ps_export_jsx import export_via_jsx
 
-            fmt = output_format.upper()
-            if fmt in ("JPG", "JPEG"):
-                options = win32com.client.Dispatch("Photoshop.JPEGSaveOptions")
-                options.Quality = quality
-            elif fmt == "PNG":
-                options = win32com.client.Dispatch("Photoshop.PNGSaveOptions")
-            elif fmt == "PSD":
-                options = win32com.client.Dispatch("Photoshop.PhotoshopSaveOptions")
-            elif fmt in ("TIFF", "TIF"):
-                options = win32com.client.Dispatch("Photoshop.TiffSaveOptions")
-            else:
-                return False, f"不支持的输出格式: {output_format}"
-
-            self._current_document.SaveAs(str(output_path), options, True)
+            app = self._connector.app
+            if app is None:
+                return False, "Photoshop COM 未连接"
+            ok, error, _warnings = export_via_jsx(app, output_path, output_format, quality)
+            if not ok:
+                return False, error
 
             # 假成功治理：COM SaveAs 返回不代表文件真的落盘了
             out_file = Path(str(output_path))
             if not out_file.exists() or out_file.stat().st_size <= 0:
                 logger.error("导出文件未真实落盘: %s", output_path)
-                return False, f"导出文件未生成（目标: {output_path}），请检查输出目录与磁盘空间后重试"
+                return False, f"导出文件未生成（目标: {output_path}），请检查成品保存目录与磁盘空间后重试"
 
             return True, ""
 

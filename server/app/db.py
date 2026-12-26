@@ -47,6 +47,7 @@ def _apply_sqlite_pragmas(dbapi_connection, connection_record) -> None:  # noqa:
             cursor.fetchone()  # journal_mode 会返回一行结果，不取会留在游标里
             cursor.execute("PRAGMA synchronous=NORMAL")
             cursor.execute("PRAGMA busy_timeout=5000")
+            cursor.execute("PRAGMA foreign_keys=ON")
         finally:
             cursor.close()
     except Exception as e:  # noqa: BLE001 - PRAGMA 失败不该阻止服务启动

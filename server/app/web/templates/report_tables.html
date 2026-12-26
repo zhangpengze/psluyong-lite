@@ -1,0 +1,103 @@
+{% macro count(n, name=none, template=none, state=none, from_day=start, to_day=end) -%}
+  {% if n %}
+  <a href="{{ url_for('web.records',start=from_day,end=to_day,partner=name or none,unassigned=1 if name=='' else none,journal_name=template or none,missing_template=1 if template=='' else none,status=state) }}"
+     title="查看对应的实时录用记录">{{ n }}</a>
+  {% else %}0{% endif %}
+{%- endmacro %}
+{% macro scroll_hint() -%}
+<div class="scroll-hint" aria-hidden="true">
+  <span class="hint-touch">← 左右滑动查看全部列</span>
+  <span class="hint-desktop">← 表格未显示全，按住 Shift 滚轮或拖动底部滑块可查看右侧列</span>
+</div>
+{%- endmacro %}
+{% if not day %}
+<section class="card rp-trends">
+  <h2>每日投稿量<span class="card-meta">按工作日期</span></h2>
+  {{ trend(data.daily) }}
+  {% if data.months %}
+    <h2>近 12 个月<span class="card-meta">截至 {{ end }} · 每月投稿量</span></h2>
+    {{ trend(data.months, true) }}
+  {% endif %}
+</section>
+{% endif %}
+{% set sections = [('partners','合作代理'),('templates','期刊统计'),('matrix','代理与期刊')] %}
+<nav class="rp-tabs rp-screen" aria-label="统计明细">
+  {% for key, title in sections %}<a href="#{{ key }}">{{ title }}</a>{% endfor %}
+</nav>
+<section class="card rp-section" id="partners">
+  <h2>合作代理明细<span class="card-meta">本期或上期有投稿 · {{ data.partners|length }} 家</span></h2>
+  <div class="rp-meta">
+    <span>未填合作代理 {{ count(data.unassigned, '') }} 条</span>
+    <span>填写率 {{ '%.1f%%'|format(100*(data.total-data.unassigned)/data.total) if data.total else '—' }}</span>
+    {% for s in ['首次出现','本期回流','本期无记录'] %}<span>{{ s }} {{ data.partners|selectattr('state','equalto',s)|list|length }} 家</span>{% endfor %}
+  </div>
+  {% if data.partners %}
+  {{ scroll_hint() }}
+  <div class="table-wrap"><table>
+    <thead><tr><th>合作代理</th><th>本期投稿</th><th>上期投稿</th><th>增减</th><th>有投稿天数</th><th>变化</th></tr></thead>
+    <tbody>{% for p in data.partners %}
+      <tr><td><a href="{{ url_for('partners.index',name=p.name,start=start,end=end,baseline='custom' if data.previous and data.previous_end else none,prior=data.previous,until=data.previous_end) if (end-start).days<366 else url_for('web.records',partner=p.name,start=start,end=end) }}">{{ p.name }}</a>{% if p.tier=='核心' %} <span class="tag ok">核心</span>{% endif %}</td>
+        <td>{{ count(p.calls, p.name, state='success') }}</td><td>{{ count(p.prev, p.name, from_day=data.previous, to_day=previous_end, state='success') }}</td>
+        <td>{{ '%+d'|format(p.delta) }}</td><td>{{ p.active }}</td>
+        <td>{{ p.state|default('—') }}</td>
+      </tr>
+    {% endfor %}</tbody>
+  </table></div>
+  {% else %}<div class="rp-empty">两个周期都没有已填写的合作代理。</div>{% endif %}
+</section>
+<section class="card rp-section" id="templates">
+  <h2>期刊统计<span class="card-meta">按所属期刊汇总</span></h2>
+  {% if data.templates %}
+  {{ scroll_hint() }}
+  <div class="table-wrap"><table>
+    <thead><tr><th>所属期刊</th><th>有效投稿</th></tr></thead>
+    <tbody>{% for t in data.templates %}
+    <tr><td>{% if t.name and live %}<a href="{{ url_for('templates.index',name=t.name,range='custom',start=start,end=end,baseline='custom',prior=data.previous,until=data.previous_end) }}">{{ t.name }}</a>{% else %}{{ t.name or '未填期刊' }}{% endif %}</td>
+      <td>{{ count(t.calls, template=t.name, state='success') }}</td>
+    </tr>
+    {% endfor %}</tbody>
+  </table></div>
+  {% else %}<div class="rp-empty">本期暂无期刊记录</div>{% endif %}
+</section>
+<section class="card rp-section" id="matrix">
+  <h2>合作代理与期刊交叉统计<span class="card-meta">仅计生成成功 · 单位为个</span></h2>
+  {% if cross.columns %}
+    {% set state = 'success' %}
+    <div class="sub rp-screen">颜色越深，数量越多 · 全部组合最高 {{ cross.peak }} {{ cross.unit }}</div>
+    {% set columns = cross.columns[(block-1)*12:block*12] %}
+    {% if blocks>1 %}
+    <div class="rp-meta rp-screen">
+      {% for i in [block-1,block+1] if 0<i<=blocks %}<a href="{{ url(kind,start,end,block=i,**links) }}#matrix">{{ '上一组' if i<block else '下一组' }}</a>{% endfor %}
+      第 {{ block }} / {{ blocks }} 组期刊 · Excel 含全部期刊
+    </div>
+    {% endif %}
+    {% if blocks>1 %}
+    <div class="rp-print-matrix">
+      <p>打印列出全部有数据的代理与期刊组合，未列出组合均为 0 {{ cross.unit }}。</p>
+      <table>
+        <thead><tr><th>合作代理</th><th>所属期刊</th><th>{{ cross.label }}</th></tr></thead>
+        <tbody>
+          {% for name, values in cross.cells.items() %}
+            {% for template, calls in values.items() %}
+            <tr><td>{{ name or '未填合作代理' }}</td><td>{{ template or '未填期刊' }}</td><td>{{ calls }}</td></tr>
+            {% endfor %}
+          {% endfor %}
+        </tbody>
+        <tfoot><tr><th colspan="2">合计</th><td>{{ cross.total }}</td></tr></tfoot>
+      </table>
+    </div>
+    {% endif %}
+    {{ scroll_hint() }}
+    <div class="table-wrap"><table>
+      <thead><tr><th>合作代理</th><th>{{ cross.label }}</th>{% for title, amount in columns %}<th>{{ title or '未填期刊' }}</th>{% endfor %}</tr></thead>
+      <tbody>
+      {% for name, total in cross.rows %}
+        <tr><td>{{ name or '未填合作代理' }}</td><td>{{ count(total,name,state=state) }}</td>
+        {% for title, amount in columns %}{% set n=cross.cells[name].get(title,0) %}<td style="--heat:{{ (40*n/cross.peak)|round(1) }}%">{{ count(n,name,title,state) if n else '—' }}</td>{% endfor %}
+        </tr>
+      {% endfor %}
+      </tbody>
+      <tfoot><tr><th>合计</th><td>{{ cross.total }}</td>{% for title, amount in columns %}<td>{{ amount }}</td>{% endfor %}</tr></tfoot>
+    </table></div>
+  {% else %}<div class="rp-empty">本期暂无投稿</div>{% endif %}
+</section>

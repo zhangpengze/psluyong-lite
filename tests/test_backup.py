@@ -183,9 +183,92 @@ def test_mirror_images_overwrites_changed_size(tmp_path):
     assert (dst / "a.jpg").read_bytes() == b"2" * 99
 
 
+def test_mirror_images_repairs_same_size_corruption(tmp_path):
+    """大小一样不等于内容一致；损坏副本必须能被下一轮修复。"""
+    from server.backup import mirror_images
+
+    src = tmp_path / "images"
+    dst = tmp_path / "mirror"
+    src.mkdir()
+    (src / "a.jpg").write_bytes(b"good")
+    mirror_images(src, dst)
+    (dst / "a.jpg").write_bytes(b"evil")
+    result = mirror_images(src, dst)
+    assert result["copied"] == 1
+    assert (dst / "a.jpg").read_bytes() == b"good"
+
+
 def test_mirror_images_missing_source_raises(tmp_path):
     from server.backup import mirror_images
 
     with pytest.raises(FileNotFoundError):
         mirror_images(tmp_path / "nope", tmp_path / "mirror")
 
+
+@pytest.mark.parametrize("fail", [True, False])
+def test_restore_target_volume_and_snapshot(env, tmp_path, monkeypatch, fail):
+    from server.backup import store
+
+    source, backups = env
+    archive = create_backup(source, backups, keep=2)
+    target = tmp_path / "other-volume" / "app.db"
+    _make_db(target, rows=7)
+    replace = store.os.replace
+
+    def same_volume_only(old, new):
+        assert target.parent in Path(old).parents and target.parent in Path(new).parents
+        if fail and new == target:
+            raise PermissionError("in use")
+        replace(old, new)
+
+    monkeypatch.setattr(store.os, "replace", same_volume_only)
+    restore_backup(archive, target, rehearse=True)
+    assert _table_count(target, "records") == 7
+    if fail:
+        with pytest.raises(PermissionError):
+            restore_backup(archive, target)
+    else:
+        restore_backup(archive, target)
+    assert _table_count(target, "records") == (7 if fail else 3)
+    assert _table_count(next(target.parent.glob("*.pre-restore-*")), "records") == 7
+    assert not list(target.parent.glob(".restore-*"))
+
+
+def test_restore_refuses_live_service_and_preserves_wal(env):
+    from server.backup.store import maintenance_lock
+
+    source, backups = env
+    archive = create_backup(source, backups, keep=2)
+    conn = sqlite3.connect(source)
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("INSERT INTO records VALUES ('new')")
+        conn.commit()
+        with maintenance_lock(source), pytest.raises(RuntimeError, match="停止服务"):
+            restore_backup(archive, source)
+        assert Path(str(source) + "-wal").exists()
+        assert _table_count(source, "records") == 4
+    finally:
+        conn.close()
+
+
+def test_mirror_rejects_recursive_destination(tmp_path):
+    from server.backup import mirror_images
+
+    images = tmp_path / "images"
+    images.mkdir()
+    for target in (images, images / "mirror", tmp_path):
+        with pytest.raises(RuntimeError, match="嵌套"):
+            mirror_images(images, target)
+
+
+def test_required_tables_match_current_models():
+    """模型新增业务表却忘了登记备份校验清单，会在恢复后才暴露缺表。"""
+    from server.app import create_app
+    from server.app.config import Config
+    from server.app.db import db
+
+    app = create_app(Config)
+    with app.app_context():
+        actual = set(db.metadata.tables)
+    assert set(REQUIRED_TABLES) == actual

@@ -8,13 +8,21 @@ from __future__ import annotations
 
 from datetime import date
 
+from sqlalchemy import func
+
 from ..models import Record
 from .records_service import build_filtered_query
 
 
-def paginate(query, page: int, size: int):
+def work_day_counts(query):
+    """按传入的明细条件汇总全部页，按工作日期而非补传时间排列。"""
+    return dict(query.with_entities(Record.work_date, func.count(Record.id)).group_by(Record.work_date).all())
+
+
+def paginate(query, page: int, size: int, *, total: int | None = None):
     """分页取一页数据。越界页码夹回最后一页，别让大 offset 白扫一遍表。"""
-    total = query.count()
+    if total is None:
+        total = query.count()
     pages = max(1, (total + size - 1) // size)
     page = min(page, pages)
     rows = (
@@ -26,18 +34,20 @@ def paginate(query, page: int, size: int):
     return rows, total, page, pages
 
 
-def list_deleted_rows(start: date, end: date, limit: int = 50) -> list[Record]:
+def deleted_page(start: date, end: date, page: int, size: int = 50):
     """回收站：与主表同一日期区间内的软删除记录（恢复入口）。"""
-    return (
+    query = (
         Record.query.filter(
             Record.is_deleted.is_(True),
             Record.work_date >= start,
             Record.work_date <= end,
         )
         .order_by(Record.deleted_at.desc().nullslast(), Record.id.desc())
-        .limit(limit)
-        .all()
     )
+    total = query.count()
+    pages = max(1, (total + size - 1) // size)
+    page = max(1, min(page, pages))
+    return query.offset((page - 1) * size).limit(size).all(), total, page, pages
 
 
 def count_deleted() -> int:

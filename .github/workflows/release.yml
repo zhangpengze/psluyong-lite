@@ -8,6 +8,10 @@ name: release
 #   - 镜像 ghcr.io/<owner>/psluyong-lite:v1.2.0 与同名 sha-<短SHA>（回滚用）
 #   - 工件 windows-installer-v1.2.0（NSIS 安装包 exe）
 # 安装包未签名，见 docs/DEPLOY.md「安装包签名与自动更新」。
+#
+# 门禁：两个产出 job 都 needs: test（复用 tests.yml），测试不过就不出产物。
+#   没有这道门禁时，打 tag 直接进 build-push——884 例测试里挂了几条也照样推镜像，
+#   NAS 上 docker pull 拿到的是"测都没过的代码"，而且没有任何地方能看出来。
 
 on:
   push:
@@ -19,10 +23,35 @@ permissions:
   packages: write
 
 jobs:
-  image:
+  # 发布门禁：复用 tests.yml（ruff + pytest 双平台矩阵 + client typecheck/test/build）。
+  # 用 workflow_call 而不是在本文件里再写一套——两份测试逻辑必然漂移，
+  # 改了一边忘了另一边，门禁就不可信。tests.yml 同时保留 push/pull_request 独立触发。
+  test:
+    uses: ./.github/workflows/tests.yml
+
+  version:
+    # tag、前端、Tauri、Rust、sidecar 与服务端版本必须一致，避免“工件名是
+    # v1.2.0，安装包内部还是 1.0.0”的不可追溯发布。
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4.4.0
+      - uses: actions/setup-python@v5.6.0
+        with:
+          python-version: "3.11.9"
+      - name: Check version consistency
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            python scripts/check_versions.py --tag "${GITHUB_REF_NAME}"
+          else
+            python scripts/check_versions.py
+          fi
+
+  image:
+    needs: [test, version]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4.4.0
 
       - name: Compute version and image name
         id: ver
@@ -40,17 +69,17 @@ jobs:
 
       # NAS 是 ARM64（绿联 DH4300 Plus）：不显式声明 platforms，buildx 只产出 amd64，
       # NAS 上 pull 下来会 exec format error。qemu 用来在 amd64 runner 上模拟 arm64 构建。
-      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-qemu-action@v3.7.0
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v3.12.0
 
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v6.19.2
         with:
           context: .
           # 必须与部署目标一致：NAS ARM64 为主，同时保留 amd64 供 x86 Docker 主机
@@ -65,10 +94,11 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
 
   client:
+    needs: [test, version]
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4.4.0
 
       - name: Compute version
         id: ver
@@ -80,24 +110,23 @@ jobs:
             echo "version=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5.6.0
         with:
-          python-version: "3.11"
+          python-version: "3.11.9"
           cache: pip
 
       - name: Install sidecar dependencies
         run: |
-          python -m pip install --upgrade pip
           pip install -r requirements.txt
-          pip install pyinstaller
+          pip install -r requirements-build.txt
 
       - name: Build sidecar exe
         shell: pwsh
         run: powershell -ExecutionPolicy Bypass -File scripts/build_sidecar.ps1
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4.4.0
         with:
-          node-version: "20"
+          node-version: "24"
           cache: npm
           cache-dependency-path: client/package-lock.json
 
@@ -105,8 +134,9 @@ jobs:
         working-directory: client
         run: npm ci
 
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@v1.17.0
         with:
+          toolchain: "1.98.0"
           cache: true
           cache-workspaces: client/src-tauri
 
@@ -115,7 +145,7 @@ jobs:
         run: npm run tauri:build
 
       - name: Upload installer
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v4.6.2
         with:
           name: windows-installer-${{ steps.ver.outputs.version }}
           path: client/src-tauri/target/release/bundle/nsis/*.exe

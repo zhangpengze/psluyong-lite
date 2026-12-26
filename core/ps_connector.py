@@ -14,6 +14,11 @@ logger = logging.getLogger(__name__)
 # Windows COM 依赖改为可选导入。
 # 模块级硬 import 会让非 Windows 环境（CI、Linux 上的后端容器）无法 import 本包，
 # 连不碰 PS 的单元测试都跑不起来。真正调用 connect() 时才校验 COM_AVAILABLE。
+_MISSING_COM = (
+    f"Photoshop 自动化仅支持 Windows（当前平台: {sys.platform}）。"
+    "请确认已安装 pywin32：pip install pywin32"
+)
+COM_ERROR_MESSAGE = ""
 try:
     import pythoncom
     import pywintypes
@@ -21,7 +26,15 @@ try:
 
     COM_AVAILABLE = True
     COM_ERRORS: tuple[type[BaseException], ...] = (pywintypes.com_error,)
-except ImportError:  # pragma: no cover - 非 Windows 环境
+except (ImportError, OSError) as exc:
+    # pywin32 首次导入要创建 gen_py 缓存，临时目录不可写不能拖垮整个客户端。
+    if isinstance(exc, PermissionError):
+        COM_ERROR_MESSAGE = "无法初始化 Photoshop 自动化组件，请检查 Windows 临时目录写入权限后重启客户端。"
+    elif isinstance(exc, OSError):
+        COM_ERROR_MESSAGE = "Photoshop 自动化组件初始化失败，请检查磁盘空间和组件安装后重启客户端。"
+    else:
+        COM_ERROR_MESSAGE = _MISSING_COM
+    logger.warning("Photoshop 自动化组件不可用：%s", exc)
     pythoncom = None  # type: ignore[assignment]
     pywintypes = None  # type: ignore[assignment]
     win32com = None  # type: ignore[assignment]
@@ -36,10 +49,7 @@ except ImportError:  # pragma: no cover - 非 Windows 环境
 def ensure_com_available() -> None:
     """在真正发起 COM 调用前校验运行环境。"""
     if not COM_AVAILABLE:
-        raise RuntimeError(
-            f"Photoshop 自动化仅支持 Windows（当前平台: {sys.platform}）。"
-            "请确认已安装 pywin32：pip install pywin32"
-        )
+        raise RuntimeError(COM_ERROR_MESSAGE or _MISSING_COM)
 
 
 class PSConnector:
@@ -52,6 +62,7 @@ class PSConnector:
         # 本实例是否已做过 CoInitialize：disconnect 时按它配对 CoUninitialize，
         # 否则每连接一次就漏一次 COM 引用（长跑的 sidecar 会越积越多）。
         self._com_initialized = False
+        self._original_dialogs = None
 
     @staticmethod
     def _connect_failed_message(cold_start: bool) -> str:
@@ -60,20 +71,83 @@ class PSConnector:
         if cold_start:
             head = (
                 f"Photoshop 没能在 {budget} 秒内启动完成。\n"
-                "第一次启动 PS 本来就慢，请等 PS 界面完全出来（能看到工具栏）后再点一次「生成录用图」。"
+                "第一次启动 PS 本来就慢，请等 PS 界面完全出来（能看到工具栏）后再点一次「生成录用」。"
             )
         else:
             head = f"连不上已经在运行的 Photoshop（已等 {budget} 秒）。"
         return (
             f"{head}\n"
             "还不行就按顺序检查：\n"
-            "1. Photoshop 能手动打开，而且没有卡在弹窗上\n"
+            "1. 手动打开 Photoshop，如有配置错误（如错误 16），请先联系主管修复，暂勿重复生成\n"
             "2. 设置里的 Photoshop 路径指向 Photoshop.exe（不是快捷方式）\n"
-            "3. 尝试以管理员身份运行本程序\n"
+            "3. 请在同一 Windows 桌面、同一用户和相同权限下启动客户端与 Photoshop\n"
             "4. 重装/修复安装 Photoshop（COM 组件可能未注册）"
         )
 
-    def connect(self, photoshop_exe: str = "") -> None:
+    @staticmethod
+    def _hide_window_win32(app) -> bool:
+        """Win32 兜底：部分精简版 PS 的 COM/JSX visible 都是空实现，
+        窗口照常显示。直接 ShowWindow(SW_HIDE) 主窗口——任务栏图标
+        随窗口一起消失，也就没有闪烁。只在 Windows 且前两级失败时用。
+        """
+        if sys.platform != "win32":
+            return False
+        try:
+            import ctypes
+
+            hwnd = int(app.WindowHandle)
+        except Exception:  # noqa: BLE001 - 拿不到句柄就找主窗口
+            hwnd = 0
+        user32 = ctypes.windll.user32
+        if not hwnd or not user32.IsWindow(hwnd):
+            hwnd = user32.FindWindowW("Photoshop", None)
+        if not hwnd:
+            return False
+        return bool(user32.ShowWindow(hwnd, 0)) or not user32.IsWindowVisible(hwnd)
+
+    @staticmethod
+    def _hide_window(app) -> None:
+        """让员工出图时看不到 PS 窗口，也不出现任务栏闪烁。
+
+        部分 PS 构建（真机 2024 实测）COM 的 Visible 属性读写都报
+        「内部错误」；还有构建的 JSX app.visible 是空实现（赋值返回
+        false 但窗口不隐藏）。三级兜底：COM → JSX → Win32 ShowWindow。
+        全部失败也不阻断连接：窗口可见只是体验问题，不该让员工生不出图。
+        """
+        com_ok = False
+        try:
+            app.Visible = False
+            com_ok = True
+        except (AttributeError,) + COM_ERRORS:
+            pass
+        if not com_ok:
+            try:
+                app.DoJavaScript("app.visible = false;")
+            except Exception:  # noqa: BLE001 - 隐藏失败不影响生成
+                logger.debug("隐藏 Photoshop 窗口失败（不影响生成）", exc_info=True)
+        if sys.platform == "win32":
+            try:
+                if not PSConnector._window_visible(app):
+                    return
+                PSConnector._hide_window_win32(app)
+            except Exception:  # noqa: BLE001
+                logger.debug("Win32 隐藏 Photoshop 窗口失败（不影响生成）", exc_info=True)
+
+    @staticmethod
+    def _window_visible(app) -> bool:
+        """主窗口现在还看得见吗（COM/JSX 可能是空实现，必须实证）。"""
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        try:
+            hwnd = int(app.WindowHandle)
+        except Exception:  # noqa: BLE001
+            hwnd = user32.FindWindowW("Photoshop", None)
+        if not hwnd or not user32.IsWindow(hwnd):
+            return False
+        return bool(user32.IsWindowVisible(hwnd))
+
+    def connect(self, photoshop_exe: str = "", progid: str = "") -> None:
         """连接 Photoshop；PS 没开就先把它拉起来，再等 COM 就绪。
 
         重试预算按"PS 在不在跑"分档（冷启 60s / 已运行 10s），原因见 ps_retry
@@ -84,6 +158,11 @@ class PSConnector:
         ----------
         photoshop_exe:
             配置里的 Photoshop 路径。以前赋值后从未使用，现在用来提前拉起进程。
+        progid:
+            版本专属 COM ProgID（如 Photoshop.Application.180）。多版本共存机器上
+            版本无关 ProgID 的注册可能指向另一版（CurVer 说 2024、CLSID 指向 CS6），
+            员工在设置里钉住版本后必须用它连接，且失败时**不静默回落**到版本无关
+            ProgID——连到另一版比连不上更糟（字体/渲染不同，成品和预览对不上）。
         """
         ensure_com_available()
 
@@ -104,15 +183,12 @@ class PSConnector:
         deadline = time.monotonic() + ps_retry.budget_for(cold_start)
         attempt = 0
         last_exception: Exception | None = None
+        target_progid = (progid or "").strip() or "Photoshop.Application"
 
         while attempt < ps_retry.MAX_ATTEMPTS:
             try:
-                self.app = win32com.client.Dispatch("Photoshop.Application")
-                try:
-                    if not self.app.Visible:
-                        self.app.Visible = True
-                except (AttributeError,) + COM_ERRORS:
-                    pass
+                self.app = win32com.client.Dispatch(target_progid)
+                self._hide_window(self.app)
                 if attempt:
                     logger.info("Photoshop 已就绪（等了 %d 轮）", attempt)
                 return
@@ -120,7 +196,14 @@ class PSConnector:
                 kind = ps_retry.classify(exc)
                 if kind == ps_retry.FATAL:
                     # 没装/没注册/已崩溃：再等也没用，别让员工对着转圈等 60 秒
-                    raise RuntimeError(ps_retry.fatal_message(exc)) from exc
+                    message = ps_retry.fatal_message(exc)
+                    if progid and ps_retry.error_code(exc) == 0x80040154:
+                        message = (
+                            f"设置里选定的 Photoshop 版本（{progid}）没有 COM 注册。\n"
+                            "请到 设置 → 高级 重新选择版本或改回「自动」，"
+                            "并确认该版本没有被卸载。"
+                        )
+                    raise RuntimeError(message) from exc
                 if kind != ps_retry.RETRY:
                     raise
                 last_exception = exc
@@ -131,16 +214,22 @@ class PSConnector:
                 logger.info("Photoshop 启动中，%.1f 秒后重试（第 %d 次）", delay, attempt)
                 time.sleep(delay)
 
-        raise RuntimeError(self._connect_failed_message(cold_start)) from last_exception
+        message = self._connect_failed_message(cold_start)
+        if progid:
+            message += f"\n当前钉住的版本：{progid}（设置 → 高级 可改回自动）"
+        raise RuntimeError(message) from last_exception
 
     def set_display_dialogs(self, mode: int = 3) -> None:
         """
         Set Photoshop display dialogs mode.
-        1: psDisplayErrorDialogs
-        2: psDisplayAllDialogs
+        1: psDisplayAllDialogs
+        2: psDisplayErrorDialogs
         3: psDisplayNoDialogs
         """
         if self.app:
+            if self._original_dialogs is None:
+                with contextlib.suppress((AttributeError,) + COM_ERRORS):
+                    self._original_dialogs = self.app.DisplayDialogs
             with contextlib.suppress((AttributeError,) + COM_ERRORS):
                 self.app.DisplayDialogs = mode
 
@@ -220,6 +309,13 @@ class PSConnector:
         应在不再需要使用 Photoshop 时调用此方法。
         """
         if self.app is not None:
+            if self._original_dialogs is not None:
+                try:
+                    self.app.DisplayDialogs = self._original_dialogs
+                except Exception as exc:
+                    logger.warning("恢复 Photoshop 对话框设置失败: %s", exc)
+                finally:
+                    self._original_dialogs = None
             try:
                 # 释放 COM 对象引用
                 self.app = None

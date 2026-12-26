@@ -1,20 +1,10 @@
-"""系统自身状态：服务 / 数据库 / 备份 / 日报推送 / 图片存储。
-
-从 web/views.py 拆出来共享：仪表盘页面和 /api/v1/stats/overview 都要用，
-放在 views 里会让 routes 包反向依赖 web 包。
-
-业务指标再好看，备份挂了、日报没推、磁盘塞满也是白搭——
-这几行以前只能 SSH 上去看，现在仪表盘底部一张卡一眼可见。
-每行一个组件：状态点（绿/琥珀/红/灰）+ 组件名 · 状态 + 右侧真实指标。
-
-刻意不造假指标：没有网关和集群可探测，就不编"API 网关 23 ms"这种数——
-右侧放的是能真查到的东西（记录数、库大小、备份时间、磁盘占用）。
-状态分档口径集中在下面的常量里，页面底部不再重复解释。
+"""系统自身状态：服务 / 数据库 / 备份 / 日报归档 / 图片存储。
+从 web/views.py 拆出共享，routes 包不反向依赖 web 包。每行是状态点 + 组件名
++ 状态 + 真实指标；没有网关就不编延迟数字。状态分档口径集中在本模块。
 """
 
 from __future__ import annotations
 
-import json
 import logging
 import threading
 import time
@@ -27,7 +17,7 @@ logger = logging.getLogger(__name__)
 _STARTED_AT = time.monotonic()
 
 _CACHE: dict = {"at": 0.0, "ttl": 0.0, "data": None}
-# waitress 8 个线程会同时打这个接口（仪表盘 + /stats/overview），
+# waitress 8 个线程会同时打这个接口（后台页面刷新），
 # 边读边写 _CACHE 会读到 at 更新了但 data 还是旧的那一半
 _CACHE_LOCK = threading.Lock()
 _TTL = 30.0
@@ -48,8 +38,11 @@ SYS_COMPONENTS = [
     ("service", "后台服务"),
     ("database", "数据库"),
     ("backup", "数据库备份"),
-    ("report", "日报推送"),
+    ("report", "日报归档"),
     ("images", "图片存储"),
+    ("mirror", "图片镜像"),
+    ("maintenance", "定时维护"),
+    ("archive", "年度归档"),
 ]
 
 
@@ -99,13 +92,19 @@ def _db_file() -> Path | None:
 def _service_row() -> dict:
     # 页面能渲染出来，服务就是活的——这行不是摆设，是给"重启后多久了"一个答案
     from bot.single_instance import describe
+    from .runtime import current as current_runtime, current_source_matches
 
     uptime = _uptime_text()
     single, note = describe()
+    runtime = current_runtime()
+    source_changed = not current_source_matches()
+    identity = f"运行源码 {runtime.short}" + (" · 磁盘代码已变更，需重启" if source_changed else "")
+    if source_changed:
+        return {"status": STATUS_WARN, "detail": f"{uptime} · {identity}"}
     if single:
-        return {"status": STATUS_OK, "detail": uptime}
-    # 多副本：页面还能用，但日报会重复推——黄点提醒，别用红点当事故吓人
-    return {"status": STATUS_WARN, "detail": f"{uptime} · {note}"}
+        return {"status": STATUS_OK, "detail": f"{uptime} · {identity}"}
+    # 多副本：页面还能用，但定时任务会重复执行——黄点提醒，别用红点当事故吓人
+    return {"status": STATUS_WARN, "detail": f"{uptime} · {note} · {identity}"}
 
 
 def _database_row() -> dict:
@@ -124,12 +123,40 @@ def _database_row() -> dict:
 
 def _backup_row() -> dict:
     from .config import BACKUP_DIR
+    from .models import Record
+    from .services.ops_state import get as get_ops_state
 
-    backups = sorted(BACKUP_DIR.glob("*.db.gz"), reverse=True) if BACKUP_DIR.exists() else []
-    if not backups:
+    backups = (
+        sorted(
+            BACKUP_DIR.glob("*.db.gz"),
+            key=lambda path: path.stat().st_mtime_ns,
+            reverse=True,
+        )
+        if BACKUP_DIR.exists()
+        else []
+    )
+    state = get_ops_state("backup")
+    if state is not None and state.status == "failed" and state.last_failure_at:
         return {
             "status": STATUS_BAD,
-            "detail": "还没有数据库备份，建议先跑一次 python -m server.backup",
+            "detail": f"最近备份失败 · {state.detail[:80]}",
+            "backups": len(backups),
+        }
+    if not backups:
+        # 空项目还没有可保护的投稿数据。首次打开就标红“异常”会让主管误以为
+        # 系统故障；一旦有了业务记录（包括回收站中的软删除记录），没有备份
+        # 才是真正的风险。
+        if not Record.query.count():
+            return {
+                "status": STATUS_OFF,
+                "detail": "尚无录用记录，首次录入后请联系运维建立备份",
+                "backups": 0,
+            }
+        # 界面上不写命令行：看仪表盘的是业务/值班人员，让他们去找运维，
+        # 而不是把一条要登服务器才能执行的命令摊在他们面前
+        return {
+            "status": STATUS_BAD,
+            "detail": "还没有数据库备份，请联系运维执行一次数据备份",
             "backups": 0,
         }
     latest = backups[0]
@@ -146,48 +173,26 @@ def _backup_row() -> dict:
 
 
 def _due_day(now: datetime | None = None) -> date:
-    """当下"该已经推送成功"的那一天。
-
-    旧实现只看昨天：18:00 没推成功，要等到第二天才变黄点，整整 24 小时没人知道。
-    现在按配置的推送时点算——过了今天的推送时点就查今天，否则查昨天。
-    """
+    """按业务时区确定最近应归档的日期。"""
     from .config import Config
     from .timeutil import business_now
 
-    # 用业务时区判断"是否过了今天的推送时点"，与日报/统计口径保持一致
-    # （进程本地时区在容器里常是 UTC，会让到期日算错一天）
     now = now or business_now()
     due_today = (now.hour, now.minute) >= (Config.DAILY_REPORT_HOUR, Config.DAILY_REPORT_MINUTE)
     return now.date() if due_today else now.date() - timedelta(days=1)
 
 
 def _report_row() -> dict:
-    from .config import DATA_DIR
+    from .config import Config
+    from .models import ReportRevision
 
-    from bot.notifier import config_problem
-
-    # "没配"和"配了但推失败"必须分开显示：前者是灰点（管理员还没接通道），
-    # 后者是红点（接了却推不出去，这才是事故）。只看推送状态文件的话，
-    # 没配推送的部署会永远显示"日报没有推送记录"，像是天天出故障。
-    problem = config_problem(need_group=True)
-    if problem:
-        return {"status": STATUS_OFF, "detail": f"推送通道未配置（{problem}），日报只生成不推送"}
+    if not Config.ENABLE_SCHEDULER:
+        return {"status": STATUS_OFF, "detail": "定时归档未启用，可在报表页手动存档"}
     day = _due_day()
-    status_file = DATA_DIR / "reports" / f"{day:%Y-%m-%d}.status.json"
-    if not status_file.exists():
-        return {"status": STATUS_WARN, "detail": f"{day} 日报没有推送记录"}
-    try:
-        payload = json.loads(status_file.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {"status": STATUS_WARN, "detail": f"{day} 日报推送状态读不到"}
-    if payload.get("pushed"):
-        suffix = "（已出终版）" if payload.get("final") else ""
-        return {"status": STATUS_OK, "detail": f"{day} 日报已推送{suffix}"}
-    message = (payload.get("message") or "").strip()[:80]
-    return {
-        "status": STATUS_BAD,
-        "detail": f"{day} 日报推送失败" + (f" · {message}" if message else ""),
-    }
+    archived = ReportRevision.query.filter_by(kind="day", start=day).first()
+    if archived is None:
+        return {"status": STATUS_WARN, "detail": f"{day} 日报尚未归档"}
+    return {"status": STATUS_OK, "detail": f"{day} 日报已存档"}
 
 
 def _images_row() -> dict:
@@ -203,16 +208,78 @@ def _images_row() -> dict:
         status = STATUS_WARN
     else:
         status = STATUS_OK
-    detail = f"图片 {count:,} 张 · {_filesize(size_bytes)}"
+    # dir_usage 统计所有落盘文件；每次成功上传通常有原图和缩略图各一份，
+    # 不能把文件数直接叫作“图片张数”。保留物理文件口径，但把包含关系说清楚。
+    detail = f"图片文件 {count:,} 个（含原图与缩略图） · {_filesize(size_bytes)}"
     if threshold:
         detail += f"（阈值 {threshold:g} GB）"
     return {"status": status, "detail": detail, "count": count}
 
 
+def _mirror_row() -> dict:
+    from .config import Config
+    from .services.ops_state import get as get_ops_state
+
+    if not Config.IMAGES_MIRROR_DIR:
+        return {"status": STATUS_OFF, "detail": "未配置镜像目录，成品图只有单份副本"}
+    state = get_ops_state("mirror")
+    if state is None:
+        return {"status": STATUS_WARN, "detail": "尚未执行过镜像，等待夜间维护"}
+    if state.status == "failed":
+        return {"status": STATUS_BAD, "detail": f"最近镜像失败 · {state.detail[:80]}"}
+    return {"status": STATUS_OK, "detail": f"最近镜像成功 · {state.detail[:80]}"}
+
+
+# 夜间/周期维护任务 → 展示名。任一失败都在状态卡标红，替代原群告警。
+_MAINTENANCE_TASKS = [
+    ("period_reports", "周报月报归档"),
+    ("data_health", "每日数据对账"),
+    ("retention_cleanup", "回收站清理"),
+    ("diagnostics_retention", "诊断事件清理"),
+]
+
+
+def _maintenance_row() -> dict:
+    from .services.ops_state import get as get_ops_state
+
+    failed = []
+    for task, label in _MAINTENANCE_TASKS:
+        state = get_ops_state(task)
+        if state is not None and state.status == "failed" and state.last_failure_at:
+            failed.append(f"{label}：{state.detail[:60]}")
+    if failed:
+        return {"status": STATUS_BAD, "detail": "；".join(failed)[:200]}
+    return {"status": STATUS_OK, "detail": "周期归档 / 对账 / 清理任务无失败记录"}
+
+
+def _archive_row() -> dict:
+    from .models import ArchiveRun
+    from .services.ops_state import archive_snapshot
+
+    runs = ArchiveRun.query.order_by(ArchiveRun.year.desc()).all()
+    state = archive_snapshot()
+    if state is not None and state.status == "failed" and state.last_failure_at:
+        return {"status": STATUS_BAD, "detail": f"最近归档失败 · {state.detail[:100]}"}
+    if not runs:
+        return {"status": STATUS_OFF, "detail": "尚未执行年度归档"}
+    latest = next((run for run in runs if run.status != "verified"), runs[0])
+    if latest.status == "verified":
+        return {
+            "status": STATUS_OK,
+            "detail": f"{latest.year} 年已校验 · {latest.archived_records} 条",
+        }
+    if latest.status == "needs_review":
+        return {
+            "status": STATUS_WARN,
+            "detail": f"{latest.year} 年待核对 · 缺失 {latest.missing_records} 条",
+        }
+    return {"status": STATUS_BAD, "detail": f"{latest.year} 年 · {latest.status}"}
+
+
 def _safe_row(name: str, builder) -> dict:
     """取数失败的单行降级成红色行，不牵连整张卡。
 
-    这张卡和 /api/v1/stats/overview 共用同一份数据：以前 _database_row 里的
+    状态卡与数据核对页共用同一份数据：以前 _database_row 里的
     `Record.query.count()` 没有 try/except（同文件的 _images_row / _backup_row
     都做了降级），WAL 下高峰期一次锁冲突就让整张卡连同概览接口一起 500——
     而"系统到底好不好"恰恰是最该在故障时能打开的那一页。
@@ -245,9 +312,25 @@ def system_status() -> dict:
         "backup": _safe_row("backup", _backup_row),
         "report": _safe_row("report", _report_row),
         "images": _safe_row("images", _images_row),
+        "mirror": _safe_row("mirror", _mirror_row),
+        "maintenance": _safe_row("maintenance", _maintenance_row),
+        "archive": _safe_row("archive", _archive_row),
     }
     has_data = rows["images"].get("count") or rows["backup"].get("backups")
     data = {"rows": rows}
     with _CACHE_LOCK:
         _CACHE.update(at=now, ttl=_TTL if has_data else _TTL_EMPTY, data=data)
     return data
+
+
+def attention_summary(data: dict | None = None) -> dict:
+    """汇总需要页面提示的状态项；未配置不算异常。"""
+    rows = (data or system_status())["rows"].values()
+    bad = sum(row.get("status") == STATUS_BAD for row in rows)
+    warn = sum(row.get("status") == STATUS_WARN for row in rows)
+    return {
+        "bad": bad,
+        "warn": warn,
+        "count": bad + warn,
+        "tone": STATUS_BAD if bad else STATUS_WARN if warn else "",
+    }

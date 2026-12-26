@@ -1,0 +1,38 @@
+{% extends 'base.html' %}
+{% set active = 'reports' %}
+{% block title %}历史报表{% endblock %}
+{% block content %}
+{% include 'report_nav.html' %}
+<div class="page-head">
+  <div><h1>历史报表</h1><div class="sub">共 {{ total }} 个周期 · 按工作起始日查找</div></div>
+  <form class="report-date" method="get">
+    <select name="kind" aria-label="报表类型"><option value="">全部类型</option>
+      {% for k in ['day','week','month'] %}<option value="{{ k }}" {{ 'selected' if k==group }}>{{ labels[k] }}</option>{% endfor %}
+    </select>
+    <input type="month" name="month" aria-label="起始月份" value="{{ month }}">
+    <button class="btn">查找</button><a class="btn ghost" href="{{ url_for('periods.history') }}">重置</a>
+  </form>
+</div>
+<div class="card">
+  {% for r in rows %}
+    <div class="rp-history">
+      <div><a href="{{ url(r.kind, r.start) }}"><strong>{{ labels[r.kind] }} · {{ r.start }}{% if r.end != r.start %} 至 {{ r.end }}{% endif %}</strong></a>
+        <div class="sub">最近归档于 {{ r.updated|localtime('%Y-%m-%d %H:%M') }}{% if r.versions %} · {{ r.versions }} 个版本{% endif %}</div>
+      </div>
+      {% if r.saved %}
+      <div>归档 {{ r.saved[0] }} 个
+        {% if r.saved[0]!=r.current[0] %}<div class="sub">实时 {{ r.current[0] }} 个</div>{% endif %}
+      </div>
+      {% endif %}
+      <a class="btn ghost sm" href="{{ url(r.kind, r.start, live=1) }}">查看实时版</a>
+    </div>
+  {% else %}
+    <div class="empty">暂无符合条件的存档，仍可按日期查看实时报表。</div>
+  {% endfor %}
+  {% if pages > 1 %}<nav class="pager" aria-label="历史报表分页">
+    {% if page>1 %}<a href="{{ url_for('periods.history', month=month, kind=group, page=page-1) }}">上一页</a>{% endif %}
+    <span>第 {{ page }} / {{ pages }} 页</span>
+    {% if page<pages %}<a href="{{ url_for('periods.history', month=month, kind=group, page=page+1) }}">下一页</a>{% endif %}
+  </nav>{% endif %}
+</div>
+{% endblock %}

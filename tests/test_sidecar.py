@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import json
+import struct
 import subprocess
 import sys
 import time
@@ -66,10 +67,10 @@ def configured(tmp_path):
     """配好客户端 + 本机已有一个可用模板（模板归员工本机管）"""
     template_dir = tmp_path / "templates"
     template_dir.mkdir(parents=True, exist_ok=True)
-    (template_dir / "tpl-1.psd").write_bytes(b"8BPS" + b"\0" * 64)
+    (template_dir / "tpl-1.psd").write_bytes(PSD_HEAD)
 
     cfg = ClientConfig(
-        server_url="http://127.0.0.1:8080",
+        server_url="http://192.168.1.10:8080",
         api_key="k",
         employee_name="张三",
         output_dir=str(tmp_path),
@@ -102,20 +103,33 @@ def _poll_final(sc, task_id: str, timeout_s: float = 15.0) -> dict:
     raise AssertionError(f"{timeout_s}s 内未出终态")
 
 
+def _poll_until(sc, url: str, predicate, timeout_s: float = 15.0) -> dict:
+    deadline = time.monotonic() + timeout_s
+    last = None
+    while time.monotonic() < deadline:
+        last = sc.get(url).get_json()
+        if predicate(last):
+            return last
+        time.sleep(0.1)
+    raise AssertionError(f"{timeout_s}s 内未满足条件，最后响应: {last}")
+
+
 class FakeClient:
     """替身：记录提交内容，可配置是否失败"""
 
     def __init__(self, fail_status: int | None = None):
         self.fail_status = fail_status
         self.submitted: list[dict] = []
+        self.events: list[dict] = []
         self.list_calls: list[tuple] = []
+        self.filter_calls: list[dict] = []
         # 业务日期：测试可改成固定值，验证"以服务端为准"
         self.today = None
 
     def health(self):
         return self.fail_status is None
 
-    def business_today(self):
+    def business_today(self, *, timeout=3):
         from datetime import date
 
         return self.today or date.today()
@@ -126,14 +140,28 @@ class FakeClient:
         self.submitted.append({"fields": fields, "image": str(image_path) if image_path else None})
         return {"id": len(self.submitted)}
 
+    def report_generation_event(self, event):
+        if self.fail_status is not None:
+            raise ServerError("服务器炸了", self.fail_status)
+        self.events.append(event)
+        return {"event_id": event["event_id"]}
+
+    def list_journals(self):
+        return [{"id": 1, "name": "中国烹饪"}]
+
+    def rename_journal(self, old, name):
+        self.renamed = (old, name)
+        return {"ok": True, "renamed": True}
+
     def upload_limit_bytes(self) -> int:
         return 63 * 1024 * 1024
 
     def upload_limit_mb(self) -> float:
         return 63.0
 
-    def list_records(self, employee, size=60, start="", end="", page=1):
+    def list_records(self, employee, size=60, start="", end="", page=1, **filters):
         self.list_calls.append((employee, size, start, end, page))
+        self.filter_calls.append(filters)
         return {
             "items": [{"id": 1, "author": "李四", "title": "深度学习"}],
             "total": 42,
@@ -235,9 +263,40 @@ def test_config_post_refuses_when_file_temporarily_unreadable(sc, monkeypatch, t
     assert json.loads(path.read_text(encoding="utf-8"))["api_key"] == "k1"
 
 
+def test_queue_details_only_show_current_employee(sc, configured, monkeypatch):
+    from client.sidecar import queue
+
+    monkeypatch.setattr(queue, "dead_letters", lambda: [])
+    monkeypatch.setattr(queue, "pending", lambda: list(range(12)))
+    monkeypatch.setattr(queue, "load", lambda i: {
+        "server_url": configured.server_url,
+        "fields": {"employee_name": "其他人" if i == 0 else "张三", "title": f"文章{i}"}
+    })
+    first = sc.get("/queue/details").get_json()
+    assert first["pages"] == 2 and len(first["items"]) == 10
+    assert "文章0" not in first["items"][0]["title"]
+    assert sc.get("/queue/details?page=2").get_json()["items"][0]["title"] == "文章11"
+
+
 def test_export_requires_fields(sc, configured):
     assert sc.post("/export", json={"author": "a", "title": "b"}).status_code == 400  # 缺模板
     assert sc.post("/export", json={"template_id": "t", "title": "b"}).status_code == 400  # 缺作者
+
+
+def test_environment_does_not_generate(sc, configured, monkeypatch):
+    from client.sidecar import environment
+
+    monkeypatch.setattr(environment.conn_test, "probe", lambda *_: {
+        "server_reachable": True, "key_ok": False, "message": "密钥不正确"})
+    monkeypatch.setattr(environment, "check_ps", lambda _: "自动化连接已验证")
+    monkeypatch.setattr(Executor, "start", lambda *_: pytest.fail("不能启动生成"))
+    rows = sc.post("/environment").json["checks"]
+    assert len(rows) == 6 and [r["name"] for r in rows if not r["ok"]] == ["身份验证"]
+    assert not sc.post("/config", json={"author_placeholder": "标题"}).json["ok"]
+    assert not sc.post("/config", json={"title_placeholder": ""}).json["ok"]
+    assert load_config().author_placeholder == configured.author_placeholder
+    with environment.probe_lock:
+        assert sc.post("/environment").status_code == 409
 
 
 def test_export_requires_employee_name(sc, tmp_path):
@@ -265,6 +324,29 @@ def test_export_success_uploads(sc, configured, monkeypatch):
     assert data["duration_ms"] == 5200
     assert data["warnings"] == ["图层「标题」字体不可用"]
 
+    opened = []
+    monkeypatch.setattr("os.startfile", opened.append, raising=False)
+    action = {"task_id": start["task_id"], "action": "open"}
+    assert sc.post("/export/image", json=action).get_json()["ok"]
+    assert opened == [Path(configured.output_dir) / "fake.jpg"]
+    assert not sc.post("/export/image", json={**action, "task_id": "missing"}).get_json()["ok"]
+    assert len(opened) == 1
+
+    from types import SimpleNamespace
+    from PIL import Image
+
+    Image.new("RGB", (8, 8), "white").save(opened[0])
+    clipboard = {}
+    monkeypatch.setitem(sys.modules, "win32clipboard", SimpleNamespace(
+        OpenClipboard=lambda: None, CloseClipboard=lambda: None, EmptyClipboard=clipboard.clear,
+        CF_DIB=8, SetClipboardData=clipboard.__setitem__,
+    ))
+    assert sc.post("/export/image", json={**action, "action": "copy"}).get_json()["ok"]
+    assert int.from_bytes(clipboard[8][:4], "little") == 40
+    with Image.open(io.BytesIO(clipboard[8])) as copied:
+        assert copied.size == (8, 8)
+        assert copied.convert("RGB").getpixel((4, 4)) == (255, 255, 255)
+
     sent = fake.submitted[0]["fields"]
     assert sent["author"] == "李四"
     assert sent["status"] == "success"
@@ -277,7 +359,85 @@ def test_export_success_uploads(sc, configured, monkeypatch):
     assert len(fake.submitted) == 1
 
 
-def test_export_ps_failure_still_reported(sc, configured, monkeypatch):
+def test_export_local_only_queues_without_server(sc, configured, monkeypatch, tmp_path):
+    """未配置服务器：填了姓名就能出图，记录进本机队列，不发网络请求"""
+    from client.sidecar import queue
+
+    monkeypatch.setattr(queue, "QUEUE_DIR", tmp_path / "pending")
+    monkeypatch.setattr(queue, "DEAD_DIR", tmp_path / "dead")
+    cfg = ClientConfig(
+        server_url="", api_key="", employee_name="张三",
+        output_dir=configured.output_dir, template_dir=configured.template_dir,
+    )
+    save_config(cfg)
+    monkeypatch.setattr(
+        sidecar_server, "_client",
+        lambda c: pytest.fail("未配置服务器不能创建网络客户端") if c.server_url else FakeClient(),
+    )
+    _stub_worker(monkeypatch)
+
+    start = sc.post("/export", json={"template_id": "tpl-1.psd", "author": "a", "title": "b"}).get_json()
+    assert start["ok"] is True
+    data = _poll_final(sc, start["task_id"])
+    assert data["ok"] and data["queued"] and not data["uploaded"]
+    assert "未连接服务器" in data["upload_message"]
+    assert sc.get("/queue").get_json()["pending"] == 1
+
+
+def test_status_and_history_report_unconfigured_server(sc, configured, monkeypatch, tmp_path):
+    """/status 区分"没配置"与"连不上"；/history 未配置时给本机模式标记而不是报错"""
+    from client.sidecar import queue
+
+    monkeypatch.setattr(queue, "QUEUE_DIR", tmp_path / "pending")
+    monkeypatch.setattr(queue, "DEAD_DIR", tmp_path / "dead")
+    save_config(ClientConfig(server_url="", employee_name="张三",
+                             output_dir=configured.output_dir, template_dir=configured.template_dir))
+    status = sc.get("/status").get_json()
+    assert status["server_configured"] is False and status["server_reachable"] is False
+
+    history = sc.get("/history").get_json()
+    assert history["server_unconfigured"] is True and history["items"] == []
+
+    # 配好服务器后 /status 恢复探测语义
+    save_config(configured)
+    monkeypatch.setattr(sidecar_server, "_client", lambda cfg: FakeClient())
+    status = sc.get("/status").get_json()
+    assert status["server_configured"] is True and status["server_reachable"] is True
+
+
+def test_setup_wizard_done_persists_in_config(sc, configured):
+    """新手引导完成标记落盘 config.json：重启后不再弹"""
+    assert sc.get("/config").get_json()["config"]["setup_wizard_done"] is False
+    resp = sc.post("/config", json={"setup_wizard_done": True}).get_json()
+    assert resp["ok"] is True
+    assert load_config().setup_wizard_done is True
+    assert sc.post("/config", json={"setup_wizard_done": "yes"}).status_code == 400
+
+
+def test_export_local_completion_reuses_settled_result(sc, configured, monkeypatch):
+    """local=1 先释放本机成品，后台结算完成后应直接返回缓存结果。"""
+    fake = FakeClient()
+    monkeypatch.setattr(sidecar_server, "_client", lambda cfg: fake)
+    _stub_worker(monkeypatch)
+
+    start = sc.post(
+        "/export",
+        json={"template_id": "tpl-1.psd", "author": "李四", "title": "深度学习"},
+    ).get_json()
+    task_id = start["task_id"]
+
+    local = _poll_until(sc, f"/export/status?task_id={task_id}&local=1", lambda data: data.get("local_complete"))
+    assert local["finished"] is True
+    assert local["syncing"] is True
+    assert local["image_name"] == "fake.jpg"
+
+    final = _poll_until(sc, f"/export/status?task_id={task_id}&local=1", lambda data: data.get("uploaded"))
+    assert final["uploaded"] is True
+    assert "local_complete" not in final
+    assert len(fake.submitted) == 1
+
+
+def test_export_ps_failure_is_diagnostic_not_submission(sc, configured, monkeypatch):
     fake = FakeClient()
     monkeypatch.setattr(sidecar_server, "_client", lambda cfg: fake)
     _stub_worker(monkeypatch)
@@ -287,8 +447,9 @@ def test_export_ps_failure_still_reported(sc, configured, monkeypatch):
     data = _poll_final(sc, start["task_id"])
     assert data["ok"] is False
     assert "Photoshop 未运行" in data["error"]
-    # 失败尝试也要入库，便于事后排查
-    assert fake.submitted[0]["fields"]["status"] == "failed"
+    assert fake.submitted == []
+    assert fake.events[0]["outcome"] == "faulted"
+    assert "Photoshop 未运行" in fake.events[0]["message"]
 
 
 def test_export_offline_goes_to_queue(sc, configured, monkeypatch):
@@ -350,7 +511,7 @@ def test_preview_endpoint_removed(sc, configured, tmp_path):
 
 
 # ========== 本机模板（员工上传，不经服务器）==========
-PSD_HEAD = b"8BPS" + b"\0" * 128
+PSD_HEAD = struct.pack(">4sH6xHIIHH", b"8BPS", 1, 3, 1, 1, 8, 3) + bytes(12 + 2 + 3)
 
 
 def _upload(sc, name: str, payload: bytes = PSD_HEAD):
@@ -387,6 +548,101 @@ def test_upload_keeps_chinese_name(sc, configured):
     assert "中国收藏" in [i["name"] for i in result["items"]]
 
 
+@pytest.mark.parametrize("broken", [b"8BPS", PSD_HEAD[:26], PSD_HEAD[:26] + b"\xff" * 30,
+                                     PSD_HEAD[:4] + b"\0\2" + PSD_HEAD[6:]])
+def test_invalid_psd_rejected_on_upload_and_export(sc, configured, broken):
+    assert not _upload(sc, "损坏.psd", broken)["ok"]
+    (Path(configured.template_dir) / "tpl-1.psd").write_bytes(broken)
+    response = sc.post("/export", json={"template_id": "tpl-1.psd", "author": "a", "title": "b"})
+    assert "PSD" in response.get_json()["error"]
+
+
+def test_task_disk_full_blocks_export(sc, configured, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr("client.sidecar.file_ops.shutil.disk_usage", lambda path: SimpleNamespace(
+        free=0 if path.name == "executions" else 100 * 1024 * 1024
+    ))
+    response = sc.post("/export", json={"template_id": "tpl-1.psd", "author": "a", "title": "b"})
+    assert "任务" in response.get_json()["error"]
+
+
+def test_write_probe_hang_returns_error_not_stuck(tmp_path, monkeypatch):
+    """目录写探针被内核挂住（安全软件拦截）时必须限时给出可读错误，
+    而不是把 /export 请求线程无限期押给一次文件系统调用。"""
+    from client.sidecar import file_ops
+
+    def hang(path, result):
+        time.sleep(30)
+
+    monkeypatch.setattr(file_ops, "_probe_create_delete", hang)
+    started = time.monotonic()
+    with pytest.raises(ServerError) as excinfo:
+        file_ops.check_writable_dir(tmp_path, "成品保存目录", timeout_s=0.3)
+    assert time.monotonic() - started < 5
+    assert "信任区" in str(excinfo.value)
+
+
+def test_write_probe_denied_reports_error_code(tmp_path, monkeypatch):
+    """探针建不了文件（拒绝访问）时错误信息带错误码与安全软件指引。"""
+    from client.sidecar import file_ops
+
+    def denied(path, result):
+        result["error"] = 5
+
+    monkeypatch.setattr(file_ops, "_probe_create_delete", denied)
+    with pytest.raises(ServerError) as excinfo:
+        file_ops.check_writable_dir(tmp_path, "成品保存目录")
+    assert "5" in str(excinfo.value)
+    assert "安全软件" in str(excinfo.value)
+
+
+def test_write_probe_real_dir_passes_and_leaves_no_probe(tmp_path):
+    """正常目录探针通过，且不留下探针文件。"""
+    from client.sidecar import file_ops
+
+    file_ops.check_writable_dir(tmp_path, "成品保存目录")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_ps_probe_denied_surfaces_error_code(monkeypatch):
+    """PS 探针拒绝访问（退出码 5）时，界面必须能看到错误码与安全软件指引，
+    而不是笼统一句"检查安装和授权"——两项检测同时挂时员工该先查信任区。"""
+    from types import SimpleNamespace
+
+    from client.sidecar import environment
+
+    monkeypatch.setattr(environment, "_resolve_ps", lambda cfg: SimpleNamespace(
+        override_missing=False, version="25.12.4"))
+    monkeypatch.setattr(environment.subprocess, "run", lambda *a, **k: SimpleNamespace(
+        returncode=5, stderr="Windows 拒绝访问 Photoshop。\n"))
+    with pytest.raises(ServerError) as excinfo:
+        environment.check_ps(SimpleNamespace(ps_progid=""))
+    text = str(excinfo.value)
+    assert "错误码 5" in text and "信任区" in text
+
+
+def test_ps_probe_failure_keeps_human_readable_reason(monkeypatch):
+    """非拒绝访问的失败要把探针给出的人话带上屏；探针没留话才用兜底文案。"""
+    from types import SimpleNamespace
+
+    from client.sidecar import environment
+
+    monkeypatch.setattr(environment, "_resolve_ps", lambda cfg: SimpleNamespace(
+        override_missing=False, version=""))
+    monkeypatch.setattr(environment.subprocess, "run", lambda *a, **k: SimpleNamespace(
+        returncode=1, stderr="Photoshop 配置错误，自动化组件没有正常启动\n"))
+    with pytest.raises(ServerError) as excinfo:
+        environment.check_ps(SimpleNamespace(ps_progid=""))
+    assert "配置错误" in str(excinfo.value)
+
+    monkeypatch.setattr(environment.subprocess, "run", lambda *a, **k: SimpleNamespace(
+        returncode=1, stderr=""))
+    with pytest.raises(ServerError) as excinfo:
+        environment.check_ps(SimpleNamespace(ps_progid=""))
+    assert "手动打开 Photoshop" in str(excinfo.value)
+
+
 def test_upload_rejects_fake_psd(sc, configured):
     result = _upload(sc, "假装是模板.psd", b"not really a psd")
 
@@ -411,6 +667,72 @@ def test_upload_same_name_does_not_overwrite(sc, configured):
     assert second["saved"] == ["中国收藏(2).psd"]
     names = [i["filename"] for i in second["items"]]
     assert "中国收藏.psd" in names and "中国收藏(2).psd" in names
+
+
+def test_upload_then_assign_journals_and_visibility(sc, configured):
+    result = _upload_multiple(sc, ["中国烹饪.psd", "中国烹饪2026-5-7月.psd"])
+    assert result["ok"] is True
+    assert len(result["saved"]) == 2
+    # 新上传的 PSD 一律登记为「待归属」：期刊留空、默认不展示。
+    # 上传接口写进 config 的就是 {"journal": "", "show": False}，响应里的
+    # items 必须与磁盘一致。旧实现回的是写盘前的 cfg，于是刚上传的模板
+    # 在设置页显示成 journal=文件名、已勾选展示，刷新一次又变回未归属；
+    # 而主界面下拉（只取 show 且 journal 非空）其实根本没有它。
+    by_name = {i["filename"]: i for i in result["items"]}
+    for filename in result["saved"]:
+        assert by_name[filename]["journal"] == ""
+        assert by_name[filename]["show"] is False
+    # 主界面下拉只取「已指定期刊且勾选展示」的模板，新上传的不该出现在里面。
+    # fixture 里还有升级前就存在的 PSD，它们保持原行为，所以只断言本次上传的。
+    visible = {i["filename"] for i in sc.get("/templates/visible").get_json()["items"]}
+    assert not visible & set(result["saved"])
+    for filename in result["saved"]:
+        saved = sc.post("/templates/settings", json={
+            "filename": filename, "journal": "中国烹饪", "show": filename == "中国烹饪.psd",
+        }).get_json()
+        assert saved["ok"] is True
+    by_name = {i["filename"]: i for i in saved["items"]}
+    assert by_name["中国烹饪.psd"]["show"] is True
+    assert by_name["中国烹饪2026-5-7月.psd"]["show"] is False
+    assert by_name["中国烹饪2026-5-7月.psd"]["journal"] == "中国烹饪"
+
+
+def _upload_multiple(sc, names):
+    return sc.post(
+        "/templates/upload",
+        data={"files": [(io.BytesIO(PSD_HEAD), name) for name in names]},
+        content_type="multipart/form-data",
+    ).get_json()
+
+
+def test_journal_presets_are_local_add_rename_remove(sc, configured, monkeypatch):
+    monkeypatch.setattr(sidecar_server, "_client", lambda cfg: FakeClient())
+    added = sc.post("/templates/journals/preset", json={"action": "add", "name": "中国烹饪"}).get_json()
+    assert added["ok"] is True and added["presets"] == ["中国烹饪"]
+    renamed = sc.post("/templates/journals/preset", json={
+        "action": "rename", "old": "中国烹饪", "name": "中国烹饪（新版）",
+    }).get_json()
+    assert renamed["presets"] == ["中国烹饪（新版）"]
+    removed = sc.post("/templates/journals/preset", json={"action": "remove", "old": "中国烹饪（新版）"}).get_json()
+    assert removed["presets"] == []
+
+
+def test_renaming_preset_syncs_server_and_existing_psd_assignment(sc, configured, monkeypatch):
+    fake = FakeClient()
+    monkeypatch.setattr(sidecar_server, "_client", lambda cfg: fake)
+    _upload(sc, "中国烹饪.psd")
+    sc.post("/templates/journals/preset", json={"action": "add", "name": "中国烹饪"})
+    saved = sc.post("/templates/settings", json={
+        "filename": "中国烹饪.psd", "journal": "中国烹饪", "show": True,
+    }).get_json()
+    assert saved["ok"] is True
+    renamed = sc.post("/templates/journals/preset", json={
+        "action": "rename", "old": "中国烹饪", "name": "中国烹饪2026-5-7月",
+    }).get_json()
+    assert renamed["presets"] == ["中国烹饪2026-5-7月"]
+    assert fake.renamed == ("中国烹饪", "中国烹饪2026-5-7月")
+    item = next(item for item in renamed["items"] if item["filename"] == "中国烹饪.psd")
+    assert item["journal"] == "中国烹饪2026-5-7月"
 
 
 def test_delete_template_removes_file(sc, configured):
@@ -441,7 +763,7 @@ def test_export_fails_when_template_missing(sc, configured, monkeypatch):
     assert "模板" in resp.get_json()["error"]
 
 
-# ========== 合作伙伴（本机配置）==========
+# ========== 合作代理（本机配置）==========
 def test_partners_come_from_local_config(sc, configured):
     """名单存在本机，断网也能选——不能再依赖服务器"""
     data = sc.get("/dicts").get_json()
@@ -496,6 +818,18 @@ def test_history_uses_server_business_date(sc, configured, monkeypatch):
 
     assert data["today"] == "2026-01-02"
     assert data["end"] == "2026-01-02", "区间终点也要按服务端日期算"
+
+
+def test_history_passes_journal_and_journal_time_filters(sc, configured, monkeypatch):
+    """所属期刊与期刊时间是两个独立筛选项，sidecar 必须原样透传。"""
+    fake = FakeClient()
+    monkeypatch.setattr(sidecar_server, "_client", lambda cfg: fake)
+    data = sc.get(
+        "/history?range=all&journal_name=教育研究&journal_time=教育研究2026年第5期&facets=1"
+    ).get_json()
+    assert data["ok"] is True
+    assert fake.filter_calls[-1]["journal_name"] == "教育研究"
+    assert fake.filter_calls[-1]["journal_time"] == "教育研究2026年第5期"
 
 
 def test_history_range_drives_window_and_total(sc, configured, monkeypatch):
@@ -654,6 +988,47 @@ def test_export_bad_filename_rule_falls_back(sc, configured, monkeypatch):
     assert _export_params(sc, configured, monkeypatch)["filename_rule"] == "author_title"
 
 
+def test_export_attempt_identity_matches_server_contract(sc, configured, monkeypatch):
+    """客户端生成的三个标识必须过服务端 parse_attempt / parse_job_key。
+
+    真实回归：job_key 曾用 uuid5().hex（32 位），服务端要求 sha256（64 位），
+    每条成功上报都被 400「作品标识无效」拒绝进死信——而两边各自的单测全绿。
+    """
+    import re
+
+    params = _export_params(sc, configured, monkeypatch)
+    assert re.fullmatch("[0-9a-f]{32}", params["attempt_key"])
+    assert re.fullmatch("[0-9a-f]{64}", params["job_key"])
+    from datetime import datetime
+
+    assert datetime.fromisoformat(params["attempt_at"]).tzinfo is not None
+
+    # 同一作品重试必须得到同一个 job_key（重试归并依赖它）
+    again = _export_params(sc, configured, monkeypatch)
+    assert again["job_key"] == params["job_key"]
+    assert again["attempt_key"] != params["attempt_key"]
+
+
+def test_export_passes_pinned_ps_progid(sc, configured, monkeypatch):
+    """设置里钉住的版本要一路传到 worker，COM 才连得上员工选的那一版"""
+    sc.post("/config", json={"ps_progid": "Photoshop.Application.60"})
+    assert _export_params(sc, configured, monkeypatch)["ps_progid"] == "Photoshop.Application.60"
+
+
+def test_config_ps_progid_validation(sc, configured):
+    """脏值整包拒绝；空串合法（= 自动）；读盘时坏值单独纠偏不牵连别的字段"""
+    assert sc.post("/config", json={"ps_progid": "../../evil"}).status_code == 400
+    assert sc.post("/config", json={"ps_progid": "Photoshop.Application"}).status_code == 400
+    assert sc.post("/config", json={"ps_progid": "Photoshop.Application.180"}).status_code == 200
+    assert sc.post("/config", json={"ps_progid": ""}).status_code == 200
+    assert load_config().ps_progid == ""
+
+    cfg = load_config()
+    cfg.ps_progid = "Photoshop.Application.9999999"  # 超长脏值：绕过接口直接落盘
+    save_config(cfg)
+    assert load_config().ps_progid == "", "读盘纠偏：坏版本标识改回自动，不能带进 COM"
+
+
 def test_config_rejects_out_of_range_values(sc, configured):
     """设置页滑块有范围，HTTP 接口也必须挡。
 
@@ -738,6 +1113,7 @@ def _old_task_dir(**status_over) -> Path:
     task_dir.mkdir(parents=True, exist_ok=True)
     params = {
         "author": "老任务",
+        "server_url": "http://192.168.1.10:8080",
         "title": "遗留稿",
         "template_id": "tpl-1.psd",
         "template_name": "中国收藏",
@@ -754,6 +1130,7 @@ def _old_task_dir(**status_over) -> Path:
         "warnings": [],
         "duration_ms": 4200,
     }
+    (task_dir / "老任务.jpg").write_bytes(b"test")
     status.update(status_over)
     (task_dir / "status.json").write_text(json.dumps(status, ensure_ascii=False), encoding="utf-8")
     # 用例之间共用同一个数据目录：上一个用例可能已经把它结算过了
@@ -798,7 +1175,7 @@ def test_status_surfaces_unsynced_tasks(sc, configured, monkeypatch):
 # ---------- 测试连接：必须用表单里的值 ----------
 
 def test_config_test_uses_submitted_values_not_saved_config(sc, configured, monkeypatch):
-    """磁盘上存的是 http://127.0.0.1:8080 + key=k；表单里填的是另一台。
+    """磁盘上存的是 http://192.168.1.10:8080 + key=k；表单里填的是另一台。
 
     以前这个按钮打 /status，测的是磁盘配置，提示却打印表单地址 —— 改完地址
     提示"连接成功"，一保存就连不上。这里钉住"测的就是传进来的这一份"。
@@ -869,6 +1246,14 @@ def test_diagnostics_save_writes_bundle_and_does_not_open_explorer(sc, configure
 
     monkeypatch.setattr(routes_shell, "_diagnostics_dir", lambda: tmp_path)
     monkeypatch.setattr(routes_shell, "_reveal", lambda path: None)
+    replace = routes_shell.os.replace
+
+    def same_volume_replace(src, dst):
+        if Path(dst).suffix == ".zip":
+            assert Path(src).parent.parent == tmp_path
+        replace(src, dst)
+
+    monkeypatch.setattr(routes_shell.os, "replace", same_volume_replace)
 
     resp = sc.post("/diagnostics/save")
 
@@ -878,6 +1263,7 @@ def test_diagnostics_save_writes_bundle_and_does_not_open_explorer(sc, configure
     saved = Path(data["path"])
     assert saved.is_file() and saved.suffix == ".zip"
     assert saved.parent == tmp_path
+    assert not list(tmp_path.glob(".diag-*"))
 
 
 def test_diagnostics_save_reports_failure_without_500(sc, configured, tmp_path, monkeypatch):
@@ -914,13 +1300,13 @@ def _open_folder(sc, path: str = ""):
 
 
 def test_is_inside_rejects_sibling_with_same_prefix(tmp_path):
-    """`C://期刊录用2` 不是 `C://期刊录用` 的子目录——单纯的 startswith 会判错。
+    """`C://期刊投稿2` 不是 `C://期刊投稿` 的子目录——单纯的 startswith 会判错。
     员工把输出目录改到相邻目录时，按钮会莫名其妙打不开，还查不出原因。"""
     from client.sidecar.routes_shell import _is_inside
 
-    root = tmp_path / "期刊录用"
+    root = tmp_path / "期刊投稿"
     root.mkdir()
-    sibling = tmp_path / "期刊录用2"
+    sibling = tmp_path / "期刊投稿2"
     sibling.mkdir()
     assert _is_inside(sibling, [root]) is False
 
@@ -1062,7 +1448,43 @@ def test_legal_but_unknown_task_id_is_not_an_error(sc, configured):
     resp = sc.get("/export/status?task_id=19990101-000000-deadbeef")
 
     assert resp.status_code == 200
-    assert resp.get_json()["finished"] is False
+    assert resp.get_json()["finished"] is True
+    assert resp.get_json()["uncertain"] is True
+
+
+def test_interrupted_task_without_status_is_not_settled(sc, configured, monkeypatch, tmp_path):
+    task_id = "19990101-000000-12345678"
+    folder = tmp_path / "executions" / task_id
+    folder.mkdir(parents=True)
+    monkeypatch.setattr("client.sidecar.routes_export.app_data_dir", lambda: tmp_path)
+    fake = FakeClient()
+    monkeypatch.setattr(sidecar_server, "_client", lambda cfg: fake)
+    result = sc.get(f"/export/status?task_id={task_id}").get_json()
+    assert result["uncertain"] and result["finished"]
+    assert not fake.submitted and not (folder / "result.json").exists()
+
+
+def test_recovery_follows_heartbeat_without_reporting(sc, configured, monkeypatch, tmp_path):
+    import os
+
+    from client.sidecar.worker import write_json_atomic
+
+    task_id = "previous-task"
+    folder = tmp_path / "executions" / task_id
+    folder.mkdir(parents=True)
+    monkeypatch.setattr("client.sidecar.routes_export.app_data_dir", lambda: tmp_path)
+    write_json_atomic(folder / "params.json", {
+        "employee_name": configured.employee_name, "server_url": configured.server_url,
+    })
+    heartbeat = folder / "heartbeat"
+    heartbeat.touch()
+    url = f"/export/status?task_id={task_id}"
+    assert sc.get(url).get_json()["state"] == "running"
+    os.utime(heartbeat, (1, 1))
+    assert sc.get(url).get_json()["uncertain"]
+    assert not (folder / "result.json").exists()
+    write_json_atomic(folder / "result.json", {"ok": True, "finished": True, "task_id": task_id})
+    assert sc.get(url).get_json()["ok"]
 
 
 def test_unknown_task_id_creates_no_phantom_failure_record(sc, configured, monkeypatch):

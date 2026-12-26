@@ -81,7 +81,6 @@ docker compose logs -f server
   - `images/年/月/日/` — 成品图与缩略图
   - `backups/` — 每天 03:30 自动热备（gzip，默认保留最近 10 份）。**建议按 3.2
     改到第二块盘**，并用 `BACKUP_KEEP` 决定保留多少个恢复点
-  - `reports/` — 每日日报 Markdown
 - 备份验证（在 NAS 上执行，能列出文件说明 Linux 文件锁正常）：
 
 ```bash
@@ -173,26 +172,25 @@ compose 里已经写好 `logging: max-size 10m / max-file 3`。缺了这段，js
 
 #### 3.4 运维告警
 
-以下四类问题原来只写日志（日志一轮转就消失），现在会推到日报群：
+以下问题可通过告警通道或独立 webhook 通知运维人员。
 
 | 场景 | 触发 |
 |---|---|
 | 数据库备份失败 | 夜间任务异常 |
 | 图片镜像失败 | 单张复制失败或目录不可写 |
 | 图片占用超阈值 | 超过 `DISK_ALERT_GB` |
-| 定时日报推送失败 | 配了推送通道但推送未成功 |
+| 日报归档失败 | 生成快报或次日终版时发生异常 |
 
 ```bash
 # .env
 ALERT_ON_OPS_FAILURE=1    # 关掉就只记日志
 ```
 
-运维告警与"员工录用失败"是两条独立通道，各自的节流互不影响（运维 5 分钟，
+运维告警与"员工录用图生成失败"是两条独立通道，各自的节流互不影响（运维 5 分钟，
 失败告警按 `ALERT_MIN_INTERVAL_S`）。
 
 **建议再配一条独立 webhook**（飞书/企业微信/钉钉机器人，或任意接收 JSON 的地址）。
-默认告警走日报通道：通道没配、凭证失效、端点变更时，"日报推不出去"
-这件事本身也发不出去，恰好静默。webhook 与日报通道不同源，任一通道成功即算告警送达：
+默认告警通道与独立 webhook 均可发送运维告警。任一通道成功即记为已送达。
 
 ```bash
 # .env
@@ -200,11 +198,11 @@ ALERT_WEBHOOK_URL=https://open.feishu.cn/open-apis/bot/v2/hook/xxxx
 ALERT_WEBHOOK_TYPE=feishu   # generic / feishu / wecom / dingtalk
 ```
 
-- 只配 webhook、不接日报通道也可以：告警照常出去（`REPORT_SENDER` 只影响日报/失败告警）。
+- 可仅配置 webhook。`REPORT_SENDER` 只影响告警，不会开启日报外发。
 - 两条腿都配时会在本地日志分别记录结果；一条失败不影响另一条。
 - `ALERT_WEBHOOK_TYPE=generic` 时按原样 POST JSON（字段：`kind` / `title` / `detail` / `at`）。
-- 网络抖动会重试 2 次（2s / 5s）；4xx 不重试（地址或格式错，重发也一样）。
-- 没配 webhook 且日报通道也没接时，只写 `data/logs/ops-alerts.jsonl`，不报错。
+- 请求异常、服务端错误或机器人业务码异常时，等待 2 秒后再试一次。HTTP 4xx 不重试。
+- 没配 webhook 且默认告警通道也没接时，只写 `data/logs/ops-alerts.jsonl`，不报错。
 
 另外建议用 NAS 自带监控或 Uptime Kuma 盯 `http://NAS的IP:8080/health/ready`：
 容器整个挂掉时，服务内部的告警也发不出去。
@@ -214,19 +212,14 @@ ALERT_WEBHOOK_TYPE=feishu   # generic / feishu / wecom / dingtalk
 **这套服务只能开一个进程。** 不要 `docker compose up --scale server=2`，不要在两台
 机器上挂同一个 `data` 目录跑两份，也不要前面挂个多副本的反代让两台各自跑调度器。
 
-原因很具体——日报的"今天推过没有"是「读标记 → 发消息 → 写标记」三步，中间没有锁
-（`bot/report_store.py`）。两个进程同时走到 18:00，都会读到 `pushed=false`，于是群里
-收到两条一模一样的日报；夜间备份同理，会往 `backups/` 写两批 `.gz` 再互相挤掉，
-图片镜像也会两个进程抢同一批文件。所有状态都在本地 SQLite + 数据目录里，没有
-任何跨进程协调机制。
+日报按日期加锁，避免同日存档冲突。夜间备份、图片镜像和告警仍可能重复执行，因此部署时只运行一个进程。
 
 **服务会自己发现这件事**（2026-10-25 起）：
 
 - 启动时在 `data/run/instance.lock` 上加一把文件锁，拿不到就在日志里打一条
   `WARNING`：「检测到另一份服务在运行……本服务必须单进程运行」；
-- 仪表盘底部「后台服务」那一行会从绿点变黄点，文案带上同样一句；
-- 拿不到锁**不会**阻止启动，也不会让它不推日报——多推一条群消息远好过服务起不来。
-  判定只是提醒，不改变任何行为。
+- 管理员打开「同步与数据核对」后，系统状态里的「后台服务」那一行会从绿点变黄点，文案带上同样一句；
+- 检测到多实例只提示，不影响启动。
 
 看到这条警告怎么办：
 
@@ -238,9 +231,7 @@ docker ps --filter name=psluyong    # 有没有第二个容器
 # 3. 只该留一个；确认后把多出来的停掉
 ```
 
-两点例外，都不会影响功能：两份副本不共享 `data` 目录时根本碰不上（也就不会重复
-推送）；`data` 落在 NFS/SMB 上时网络文件系统的锁语义不保证，可能探不出来、也可能
-每次都警告——后者按上面三条确认一遍即可，不影响服务。
+不同数据目录之间无法检测重复实例。NFS/SMB 的文件锁行为依赖实际挂载环境，请核实服务实例数及归档日志。
 
 > 以后真要多副本：先加锁选主（谁拿到锁谁跑调度器，其余只服务 HTTP），再做。当前
 > 规模（一台 NAS、一个容器）没有这个收益，所以只做检测 + 文档约束。
@@ -265,6 +256,46 @@ RETENTION_MINUTE=50     # 每天 03:50，排在 03:30 备份之后
   测试库上把 `RETENTION_DAYS` 调小跑一次夜间任务，别直接在生产上调到 0 以下。
 - **备份里仍保留清理前的快照**：`BACKUP_KEEP` 份之内的旧数据还能从 `.db.gz` 找回，
   超过备份保留期就彻底没了。这两个保留期要一起看。
+
+#### 3.7 年度归档与第二块盘
+
+年度归档每年 1 月 2 日 02:30 执行上一年度批次，也会在服务启动后的首个整分钟
+检查是否有到期年度或上次中断的批次。归档为非破坏性：运行图片和正常录用记录
+都保留，归档目录另存原图、缩略图、`manifest.jsonl`、`submissions.csv`、
+`checksums.sha256`、`database-YYYY.db.gz` 和 `archive.json`。
+
+```env
+ARCHIVE_ENABLED=1
+ARCHIVE_DIR=/app/data/archive
+ARCHIVE_MONTH=1
+ARCHIVE_DAY=2
+ARCHIVE_HOUR=2
+ARCHIVE_MINUTE=30
+ARCHIVE_BATCH_SIZE=200
+ARCHIVE_MIN_FREE_PERCENT=20
+```
+
+默认使用容器内 `/app/data/archive`（本地是 `server/data/archive`）。管理后台的
+「存储与归档」页面只显示路径、空间、批次、缺图清单和校验结果，并允许管理员
+执行/续跑归档或下载归档文件；**不提供修改物理路径的输入框**。路径必须通过
+`.env` 和 compose 挂载切换。
+
+单盘阶段归档和运行图片在同一存储，只能防逻辑误删，不能防整盘损坏。后续把
+第二块盘挂到 `/app/archive` 并设置 `ARCHIVE_DIR=/app/archive`：
+
+```yaml
+volumes:
+  - ./server/data:/app/data
+  - /volume2/psluyong-archive:/app/archive
+```
+
+迁移步骤：停容器 → 复制现有 `archive/` 到第二块盘 → 用 `checksums.sha256`
+核对 → 修改 `ARCHIVE_DIR` → 启动容器 → 在后台校验年度批次 → 确认无误后再
+删除单盘副本。没有外部告警配置时，归档失败只写日志、后台状态和操作审计，
+管理员需要主动打开「存储与归档」查看。
+
+命令行也提供同一条归档入口：`python -m server.archive run 2025`、
+`python -m server.archive verify 2025`。
 
 ### 4. 从 Windows 开发机迁移数据（可选）
 
@@ -317,7 +348,7 @@ FORCE_HTTPS=1          # 让登录 Cookie 带 Secure，并下发 HSTS
 - **代理层数填错的后果**：多填一层，客户端就能用伪造的 `X-Forwarded-For`
   冒充任意 IP 绕过限流；少填一层，拿到的还是反代地址。只挂一层就填 1。
 - **直连（没有反代）时不要开** `TRUST_PROXY`，否则同网段任何人都能伪造来源 IP。
-- 验证：重启后登录后台 →「审计日志」应显示**员工机器的真实 IP**；再用错误密码
+- 验证：重启后登录后台 →「操作日志」应显示**员工机器的真实 IP**；再用错误密码
   连续登录触发限流，确认被拦的是这个 IP，而不是 `127.0.0.1`。
 
 #### 5.2 反代必须配的上传上限
@@ -459,6 +490,11 @@ npm run tauri:build
 产物在 `client/src-tauri/target/release/bundle/nsis/`，双击安装即可。
 正式发布不靠开发机手工打，走 CI 产物（见 §八）。
 
+> `tauri:build` 前置了一个 `check:sidecar`（`scripts/verify_sidecar.py`）：
+> `tauri.conf.json` 的 `resources: sidecar-dist/**/*` 只要有占位 `README.txt` 就算
+> 匹配成功，忘了跑 `build_sidecar.ps1` 也能出一个完整安装包，员工装上只看到
+> 「未找到 sidecar」。现在缺 exe / 尺寸小于 5MB 直接中止构建。
+
 ### 安装包签名与自动更新（当前兜底方案）
 
 **现状：安装包没有代码签名证书，也没有启用自动更新。** Windows 安装时会弹出
@@ -495,13 +531,15 @@ npm run tauri:build
 
 ### 配置文件在哪、坏了怎么办
 
+新版安装包名为「期刊录用助手」。若已装旧测试版，请先退出旧版，保留本机配置和成品。安装后核对模板目录、成品保存目录和待上传记录，避免两版同时运行。
+
 员工的所有设置（服务器地址、API Key、姓名、模板目录、窗口位置）都在
 `%APPDATA%\psluyong-lite\config.json`。这个文件**不需要手工编辑**，只需要知道它出事时会怎样：
 
 | 现象 | 实际发生了什么 | 员工要做什么 |
 |---|---|---|
-| 弹一次「配置文件损坏…」提示，其他一切正常 | 文件被写坏（断电/杀软/手工改），客户端已从 `config.json.bak` 自动恢复 | 不用管，关掉提示即可；保险起见去「设置 → 账号」看一眼地址和 Key 还在不在 |
-| 弹「…没有可用备份，已重置为默认值」，且底栏一直显示"服务器离线" | 文件坏了且备份也没有（多半是第一次就坏了），只能用默认值启动 | **重新填服务器地址和 API Key**（设置 → 账号），保存后底栏应恢复"在线" |
+| 弹一次「配置文件损坏…」提示，其他一切正常 | 文件被写坏（断电/杀软/手工改），客户端已从 `config.json.bak` 自动恢复 | 不用管，关掉提示即可；保险起见去「设置 → 连接」看一眼地址和 Key 还在不在 |
+| 弹「…没有可用备份，已重置为默认值」，且底栏一直显示"服务器离线" | 文件坏了且备份也没有（多半是第一次就坏了），只能用默认值启动 | **重新填服务器地址和 API Key**（设置 → 连接），保存后底栏应恢复"在线" |
 | 保存设置时提示「配置文件暂时被占用，本次不写入，请稍后重试」 | 杀毒软件/备份软件正占着这个文件；客户端**故意不写**，避免用默认值覆盖真配置 | 等几秒再点保存；反复出现就把 `%APPDATA%\psluyong-lite` 加进杀软白名单 |
 
 出事的原文件会以 `config.broken-<日期>-<时间>.json` 留在同一目录，不要删——报障时连同它一起发给运维，能直接看出里面还留着哪些值。同目录的 `config.json.bak` 是上一版配置，恢复时会自动读取。
@@ -514,9 +552,9 @@ npm run tauri:build
 
 | 现象 | 实际发生了什么 | 怎么办 |
 |---|---|---|
-| 主窗底栏显示「待补报 N 次」 | 结算连续失败（磁盘满 / 本地服务异常），图在输出目录、记录还没落地 | 客户端会继续重试；先看输出目录磁盘是否满，再把 `%APPDATA%\psluyong-lite\logs\sidecar.log` 发给运维 |
+| 主窗底栏显示「记录待保存 N 条」 | 结算连续失败（磁盘满 / 本地服务异常），图在输出目录、记录还没落地 | 客户端会继续重试；先看输出目录磁盘是否满，再把 `%APPDATA%\psluyong-lite\logs\sidecar.log` 发给运维 |
 | 底栏显示「待补传 N 条」 | 记录已在本地队列里，只是服务器没连上（或 Key/地址错） | 修好网络/配置后自动补传，也可点「立即补传」 |
-| 底栏显示「其中 N 条因配置受阻」 | 服务器 401/403/404：Key 轮换没同步或地址填错 | 去「设置 → 账号」核对，改对后自动补传 |
+| 底栏显示「其中 N 条因配置受阻」 | 服务器 401/403/404：Key 轮换没同步或地址填错 | 去「设置 → 连接」核对，改对后自动补传 |
 | 连底栏都没有，但输出目录里有图 | 这条任务在结算前就被删了（正常情况下不会：看 `logs\sidecar.log` 有没有「任务结算失败」） | 把该目录下的图、`logs\` 一起打包给运维补录 |
 
 排障时可以直读现场：`%APPDATA%\psluyong-lite\executions\<任务id>\` 下
@@ -531,7 +569,7 @@ npm run tauri:build
 
 | 现象（员工看到的） | 实际发生了什么 | 怎么办 |
 |---|---|---|
-| 「成品尺寸 400×300 与模板 800×600 不一致」 | 模板 PSD 被改过（裁切/改画布）或导出设置被改；留了证据图 `X.校验未通过.jpg` | 打开那张证据图看：内容对但尺寸小 → 模板画布被改过，重新上传模板；内容也不对 → 让员工把模板 PSD 发给你 |
+| 「成品尺寸 400×300 与模板 800×600 不一致」 | 模板 PSD 被改过（裁切/改画布）或导出设置被改；留了证据图 `X.校验未通过.jpg` | 打开那张证据图看：内容对但尺寸小 → 模板画布被改过，重新导入模板；内容也不对 → 让员工把模板 PSD 发给你 |
 | 「成品几乎是纯色（文字或图层没渲染出来）」 | 文字层被隐藏/锁住、字体缺失导致渲染空、或导出的画布选错了 | 同上，打开 `X.校验未通过.jpg` 核对；若模板本身没问题，查 PS 里字体是否装齐 |
 | 「导出文件不完整或不是有效图片（PS 在保存过程中被中断）」 | 员工点了「取消生成」正好撞上 SaveAs，或 PS 自己崩了。这类文件已**直接删除**，输出目录里不会留 | 重试一次即可；同一台机器反复出现就查 PS 暂存盘 |
 | 「模板色彩模式不是 RGB（4），已转成 RGB 导出…」 | 不是失败，是 warning：CMYK 模板被转成 RGB 了，颜色会有细微差异 | 要严格还原颜色就让设计把模板存成 RGB/8bit 再上传 |
@@ -542,26 +580,21 @@ npm run tauri:build
 
 ---
 
-## 三、日报与推送通道
+## 三、报表归档与告警
 
-日报每天 `DAILY_REPORT_HOUR:MINUTE` 生成，存档在 `data/reports/`，后台
-「每日日报」页可查看、下载、重推。
+日报每天 `DAILY_REPORT_HOUR:MINUTE` 生成，后台「报表 → 日报」支持实时预览、复制摘要、导出和手动存档。每次生成会把无个人明细的统计快照写入数据库 `report_revisions` 表，统计有变化时新增版本。备份和恢复时保留数据库。
+周报、月报每天按业务时区 09:00 核对最近结束的自然周和自然月。多次核对若统计相同，沿用原版本。页面提醒阈值见 `.env.example` 中的 `REPORT_FAILURE_COUNT`、`REPORT_DROP_PERCENT`、`REPORT_QUALITY_DROP`。操作步骤见[主管报表使用说明](主管报表使用说明.md)。
 
-本项目**不内置任何推送通道**：没接通道时日报只生成、不外发，仪表盘那一行是
-灰色「未配置推送通道」——这是正常状态，不是故障。
+### 1. 报表只做数据库归档
 
-### 1. 需要外发时接入通道
+定时快报、次日终版和手动生成均写入数据库。报表类外部推送已经移除；失败告警和运维告警仍由独立通道发送。
 
-实现 `bot/notifier.py` 的 `Sender`（`name` / `config_problem` / `send_text`），
-在服务启动时 `notifier.register(你的通道)`，再把 `.env` 的 `REPORT_SENDER`
-填成该通道名。日报与告警代码不用改；通道内部自己处理鉴权和重试。
-
-通道失败不会影响日报存档：结果会写进当天的 `status.json`，徽标显示「未推送」并带原因。
+`REPORT_SENDER` 仅用于告警。定时任务使用 `BUSINESS_TIMEZONE`（默认 Asia/Shanghai），展示时区由 `TZ` 控制。
 
 ### 2. 运维告警走独立 webhook
 
 `ALERT_WEBHOOK_URL` / `ALERT_WEBHOOK_TYPE`（generic / feishu / wecom / dingtalk），
-与日报通道不同源，任一通道成功即算送达：
+与默认告警通道独立。
 
 ```bash
 ALERT_WEBHOOK_URL=https://open.feishu.cn/open-apis/bot/v2/hook/xxxx
@@ -575,31 +608,20 @@ ALERT_WEBHOOK_TYPE=feishu
 | 时点 | 内容 | 什么时候生成 |
 |---|---|---|
 | 当天 18:00（`DAILY_REPORT_HOUR`） | 当日快报 | 每天固定生成 |
-| 次日 08:30（`REPORT_FINAL_HOUR`） | 昨天**终版**，含 18:00 之后补录的记录 | **只在数据变了时**才生成 |
+| 次日 08:30（`REPORT_FINAL_HOUR`） | 昨天**终版**，含 18:00 之后补录的记录 | 每天核对，统计变化时追加版本 |
 
-终版顺带兜住"18:00 服务没起来"的情况（APScheduler 的重启补跑只对"进程还活着"
-有效）。巡检还会往前看 `REPORT_MISS_LOOKBACK_DAYS` 天，发现该有日报却没生成
-成功的日子就发运维告警（列出日期）。
-
-排障对照：
-
-| 现象 | 原因 | 处置 |
-|---|---|---|
-| 仪表盘日报一行是灰点 | 没接推送通道 | 正常；需要外发时按第 1 节接入 |
-| 第二天中午既没终版也没告警 | 容器在 08:30 之前被重启过、或 `ENABLE_SCHEDULER=0` | 看容器日志有无「日报终版巡检」；手动重推 |
-| 收到「有 N 天日报没推送成功」告警 | 那几天通道不通 | 按告警里的日期逐个重推 |
-| 徽标显示「未推送」并带原因 | 通道返回失败 | 按 `status.json` 的 message 排查通道侧 |
+当日快报错过时，次日任务仍可生成昨日终版。若终版也错过，请在「报表 → 日报」选择对应日期手动存档。数据核对页的「日报归档」按业务时区检查应归档日期的数据库版本。灰色表示未启用调度器，黄色表示缺少存档。检查 `ENABLE_SCHEDULER`、数据库和服务日志。
 
 ### 4. 失败即时告警
 
-录用失败**立刻**推一次，不等当天日报——失败意味着员工白跑一趟 PS：
+录用图生成失败**立刻**推一次，不等当天日报——失败意味着员工白跑一趟 PS：
 
 ```bash
 ALERT_ON_FAILURE=1       # 1=开 0=关
 ALERT_MIN_INTERVAL_S=5   # 最小间隔：批量失败不会把通道刷爆
 ```
 
-告警内容：员工/模板/稿件/失败原因/时间。推送失败不影响记录本身
+告警内容：员工/期刊名称/稿件/失败原因/时间。推送失败不影响记录本身
 （记录已落库，本地 `data/logs/ops-alerts.jsonl` 仍有流水）。
 
 ## 四、上线检查清单
@@ -617,13 +639,47 @@ ALERT_MIN_INTERVAL_S=5   # 最小间隔：批量失败不会把通道刷爆
 .venv/Scripts/python.exe scripts/preflight_check.py --json | jq '.failed'         # 给 CI
 ```
 
-三态，含义别混：
+四态，含义别混：
 
 | 结果 | 含义 | 怎么办 |
 |---|---|---|
 | `通过` | 机器验过，确实如此 | — |
 | `不通过` | 机器验过，确实不行；**退出码 1** | 按 `→` 后面的提示修，别绕过 |
 | `需人工` | 机器判不了（要么服务没起，要么本来就靠人看） | 就是下面清单里剩下的那些，逐个勾 |
+| `无法确认` | 机器**验不了这一项**（例：图片目录还没建，拿不到设备号 ⇒ 判不了是否异盘）；**默认退出码仍为 0，加 `--strict` 则退 1** | 补条件后再跑一次；这一项**不算通过**，别当成已有异盘证据 |
+
+> `无法确认` 是 2026-12 为修 P1-1 新增的第四态：原先 `check_mirror_dir` 用 `path.drive`
+> 比盘符，在 Linux 下 `drive` 恒为空串 ⇒ 永远判"不同盘" ⇒ 永远 PASS。那是假证据，
+> 已改成按 `os.stat().st_dev` 判同文件系统；路径不存在/stat 失败时给 `无法确认`，
+> 绝不回落成 PASS。
+
+### 退出码与 CI 接法（重要）
+
+```
+0  无 FAIL（默认语义；UNKNOWN 不拦，但会在输出里点名）
+1  有 FAIL；或加了 --strict 且有 UNKNOWN
+2  环境初始化失败（如 .env 没配好、create_app() 炸了）
+```
+
+**CI 侧两种接法，二选一，别只看 `$?`：**
+
+```bash
+# 接法 A（推荐）：上线前置闸门，UNKNOWN 也拦
+.venv/Scripts/python.exe scripts/preflight_check.py --strict
+
+# 接法 B：解析 JSON 的 unknown 字段自己判（能区分"没有"和"有一项但无 FAIL"）
+.venv/Scripts/python.exe scripts/preflight_check.py --json \
+  | jq -e '(.failed == 0) and (.unknown == 0)'
+```
+
+为什么不能只 `if [ $? -ne 0 ]`：POSIX（NAS 容器内）首次部署时，若 `IMAGES_MIRROR_DIR`
+已建但 `IMAGES_DIR` 还没建（首次上传前本来就不存在），`same_filesystem()` 返回 `None`
+→ 该项落进 `无法确认`。而这恰好是本项目**最大单点风险**（图片第二份"同盘 = 两份一起没"）
+的那一项。只看退出码会以 0 静默放行一个"根本验不了"的项——与新增 UNKNOWN 的初衷
+自相矛盾。
+
+不加 `--strict` 时脚本会在表格末尾单独列出多少个、哪几项无法确认，并在最后一行
+提示加 `--strict`，不至于漏看。
 
 > 把 `需人工` 当 `不通过` 会让闸门天天响，人就学会"跑不过也照上"——那闸门就白做了。
 > 反过来，把 `不通过` 当 `需人工` 放过去，就等于没这道闸门。
@@ -641,12 +697,12 @@ ALERT_MIN_INTERVAL_S=5   # 最小间隔：批量失败不会把通道刷爆
 - [ ] 容器日志已限流（compose 里的 `logging` 段），`docker logs` 不会无限长
 - [ ] 运维告警能收到：手动删掉一个备份文件后跑一次 `python -m server.backup` 验证
 - [ ] 后台「操作日志」页能看到本次登录记录
-- [ ] `ENABLE_SCHEDULER=1`，且「每日日报」页能看到当天日报
+- [ ] `ENABLE_SCHEDULER=1`，且「报表 → 日报」页能看到当天日报
 - [ ] **只有一个容器在跑**：`docker ps --filter name=psluyong` 只有一行，且启动日志里
       没有「检测到另一份服务在运行」（多副本会重复生成日报，见 §3.5）
-- [ ] 没有接入推送通道时，仪表盘日报一行是灰色「未配置」（正常状态，不是故障）
+- [ ] 在「报表 → 日报」生成并存档，确认历史版本可查、可导出，页面注明机器人推送已停用。
 - [ ] 上线前已记录本次镜像 tag：`docker images psluyong-lite`（回滚要用，见第五节）
-- [ ] **每月一次恢复演练**：`docker exec psluyong-lite python -m server.backup --restore <最近一份备份文件> --rehearse` 输出「彩排通过」且打印各表行数——只校验不落盘，练的是"备份真的能恢复"（步骤见第五节 5.3）
+- [ ] **每月一次恢复演练**：`docker exec psluyong-lite python -m server.backup --rehearse-latest` 输出「恢复演练通过」且打印各表行数——在临时隔离目录真实恢复，不替换生产库（步骤见第五节 5.3）
 - [ ] **员工手册已发到每个人手上**（[员工手册.md](员工手册.md)），并确认他们知道「设置 → 高级 → 导出诊断包」在哪
 
 ### 4.1 员工报障：先要诊断包
@@ -690,8 +746,14 @@ sidecar 会打一个 zip 存到 `%APPDATA%\psluyong-lite\diagnostics\` 并打开
 两份 compose（根 `docker-compose.yml`、`deploy/nas/docker-compose.yml`）的镜像名统一为参数化写法：
 
 ```yaml
-image: ${PSLUYONG_IMAGE:-psluyong-lite}:${PSLUYONG_IMAGE_TAG:-latest}
+image: ${PSLUYONG_IMAGE:-psluyong-lite}:${PSLUYONG_IMAGE_TAG:?必须设置 PSLUYONG_IMAGE_TAG ...}
 ```
+
+> `:?` 是**必填校验**：`PSLUYONG_IMAGE_TAG` 未设置时 compose 直接报错退出，不会启动。
+> 原先回落 `:-latest` 是陷阱——流水线只推版本号与 `sha-<短SHA>`、**不推 `latest`**
+> （见 §8），漏填 tag 时 `docker pull` 必然 `manifest unknown`，现场会误判成
+> "镜像根本没发出来" 而去查流水线。显式失败 + 一句人话提示比静默拉错版本安全。
+> **首次部署必须显式设这一行**，见下。
 
 > **推荐用 §八 的 CI 产物**：`PSLUYONG_IMAGE=ghcr.io/<owner>/psluyong-lite`，
 > tag 是版本号或 `sha-<短SHA>`，NAS 只 pull 不 build。下面两种是开发机/离线时的做法。
@@ -710,7 +772,10 @@ PSLUYONG_IMAGE_TAG=$(git rev-parse --short HEAD) docker compose up -d --build
 PSLUYONG_IMAGE_TAG=a1b2c3d
 ```
 
-- 不设 `PSLUYONG_IMAGE_TAG` 时退化为 `latest`，与旧部署完全兼容（不改 `.env` 也不会挂）。
+- 现场构建（开发机/离线）填 `local` 就够；**不设 `PSLUYONG_IMAGE_TAG` 会直接报错**
+  （`必须设置 PSLUYONG_IMAGE_TAG ...`），这是故意的：绝不出现"以为拉的是新版本、
+  其实拉的是 latest 或干脆 manifest unknown"的静默状态。`deploy/nas` 打包出的
+  默认包只有 `.env.example`，复制为 `.env` 后须选择标签。只有 `--include-env` 生成的 `.env` 已填 `local`。
 - 构建后确认 tag：`docker images psluyong-lite`。**每次上线前记下当前可用 tag**，
   正常状态下应能看到新旧 tag 并存（回滚就是靠旧 tag）。
 
@@ -723,7 +788,7 @@ PSLUYONG_IMAGE_TAG=a1b2c3d
 PSLUYONG_IMAGE_TAG=<旧短SHA> docker compose up -d
 ```
 
-UGOS 图形界面：把 `.env` 里的 `PSLUYONG_IMAGE_TAG` 改成旧短 SHA → 项目 → 重启。
+UGOS 图形界面：把 `.env` 里的 `PSLUYONG_IMAGE_TAG` 改成旧镜像的完整标签后重新创建容器，不能只重启。
 
 3. 旧镜像已被清理时，检出旧提交重新构建：
 
@@ -733,7 +798,7 @@ PSLUYONG_IMAGE_TAG=$(git rev-parse --short HEAD) docker compose up -d --build
 git checkout main                      # 回到原分支
 ```
 
-4. 验证：`/health/ready` 返回 200、管理员能登录、「每日日报」页正常。
+4. 验证：`/health/ready` 返回 200、管理员能登录、「报表 → 日报」页正常。
    仍不对就再往前退一个 tag——**不要在现场改代码**。
 
 > 镜像回滚只换代码不换数据：`server/data`（NAS 包为 `data/`）是独立数据卷，
@@ -742,32 +807,32 @@ git checkout main                      # 回到原分支
 ### 5.3 数据库回滚（恢复备份）
 
 能力都在 `python -m server.backup`（参数以 `python -m server.backup --help` 为准：
-`--list` / `--restore FILE` / `--rehearse` / `--keep N` / `--mirror-images`）：
+`--list` / `--restore FILE` / `--rehearse` / `--rehearse-latest` / `--keep N` / `--mirror-images`）：
 
 ```bash
 # 1. 看有哪些备份（文件在 /app/data/backups/，每天 03:30 自动一份）
 docker exec psluyong-lite python -m server.backup --list
 
-# 2. 彩排：解压 + PRAGMA integrity_check + 核心表校验 + 打印各表行数，
-#    全过才打印「彩排通过」——不写任何文件，随时可跑
-docker exec psluyong-lite python -m server.backup \
-    --restore /app/data/backups/<文件名>.db.gz --rehearse
+# 2a. 每月恢复演练：自动取最新备份，在临时隔离目录完整恢复并打印各表行数。
+#     不碰当前生产库，退出码 0 才表示通过。
+docker exec psluyong-lite python -m server.backup --rehearse-latest
 
-# 3. 上一步通过后才做真实恢复
-docker exec psluyong-lite python -m server.backup \
-    --restore /app/data/backups/<文件名>.db.gz
+# 2b. 指定归档的在线彩排：在目标卷解压、校验核心表和完整性，并试做临时文件替换。
+# 使用独立备份盘时，将两条命令中的归档路径换为 /app/backup/ 下的实际文件。
+docker compose exec server python -m server.backup --restore /app/data/backups/<文件名>.db.gz --rehearse
 
-# 4. 重启容器让服务重新打开库（恢复执行时旧进程仍握着旧库的文件句柄）
-docker compose restart server
-# UGOS 图形界面：Docker → 项目 → psluyong-lite → 重启
+# 3. 停止服务和其他写库进程，确认目标卷有解压库和恢复前快照所需空间。
+docker compose stop server
+docker compose run --rm --no-deps server python -m server.backup --restore /app/data/backups/<文件名>.db.gz
+
+# 4. 仅在上一步成功后启动并核对记录、图片及 /health/ready。
+docker compose up -d server
 ```
 
-- 恢复前会自动把当前库留档为 `app.db.pre-restore-<8位>`；恢复出错就停容器、
-  把留档文件改回 `app.db`，即回到恢复前状态。
-- 彩排（`--rehearse`）与真实恢复用同一条命令，只差最后一个参数——每月演练
-  （上线检查清单最后一项）跑的就是它。
-- **兜底**：整库恢复不了时，停容器后直接还原 `server/data`（NAS 包为 `data/`）
-  整个目录，`app.db-wal` / `app.db-shm` 一并删掉，再起容器。
+- 真实恢复与服务进程互斥。SQLite 在停服后合并 WAL，再生成 `app.db.pre-restore-<8位>` 一致性快照。
+- 彩排不替换当前库，不代表已取得停服锁或具备快照所需的剩余空间。每月运行一次，并定期在隔离目录做真实恢复演练。
+- 恢复失败时保留数据库、日志文件和快照，检查权限、空间及占用后再操作，不要手动删除 WAL/SHM。
+- 当前库已损坏时，先停服并完整保留原数据目录，在独立目录准备空的 `app.db` 再恢复，图片和日报需另行恢复。
 
 ---
 
@@ -786,7 +851,7 @@ docker compose restart server
 | 数据卷 | `./server/data:/app/data` | `./data:/app/data` | 功能性差异保留（zip 根目录即项目目录，目录结构不同） |
 | ENABLE_SCHEDULER | `${ENABLE_SCHEDULER:-1}`（environment 显式声明） | 原先缺失 → **已补齐同款一行** | **真漂移已修复**。核实结论：`Config.ENABLE_SCHEDULER` 缺省为 1、打包出的 `.env` 也带 `ENABLE_SCHEDULER=1`，所以此前 NAS 日报并不会不跑——但缺键只是巧合兜底，两份 compose 必须同款显式声明，改默认值时才不会只影响一边 |
 | extra_hosts | 无 | 无 | **已收敛** |
-| 镜像 tag | `psluyong-lite:${PSLUYONG_IMAGE_TAG:-latest}` | 同左 | **已收敛为同款**（原两处写死 `latest`，即 B7） |
+| 镜像 tag | `${PSLUYONG_IMAGE_TAG:?…}`（必填，缺失即报错） | 同左 | **已收敛为同款**。注意：2026-12 起由 `:-latest` 改为必填校验（P0-2） |
 | 日志限流 / 资源限制 | json-file 10m×3 / 2 核 1G | 同左 | 一致，无漂移 |
 
 ## 七、密钥轮换（泄露响应）
@@ -826,23 +891,67 @@ python -c "import secrets;print(secrets.token_urlsafe(32))"
 
 ### 一键轮换（推荐）
 
-仓库自带 `scripts/rotate_secrets.py`，本地和容器里都能跑（镜像里已通过
-`COPY scripts/rotate_secrets.py` 带上，发布 zip 也会打进 `scripts/`）。它做的事：
-备份到**仓库外** → 只改目标行 → 原子写回 `.env` → 重置数据库里管理员的密码
-（这步手工最容易漏）→ 打印新值掩码与"还要同步谁"的清单。备份目录只要指到仓库里，
-它会直接拒绝执行。
+仓库自带 `scripts/rotate_secrets.py`。它做的事：备份到**仓库外** → 只改目标行 →
+原子写回 `.env` → 重置数据库里管理员的密码（这步手工最容易漏）→ 打印新值掩码与
+"还要同步谁"的清单。备份目录只要指到仓库里，它会直接拒绝执行。
+
+有三项前提先说清楚，否则会在现场撞坑：
+
+1. **镜像里没有 `.env`**。`scripts/rotate_secrets.py` 是 `COPY` 进镜像的，但 `env_file:`
+   只把变量注入容器**进程环境**，不会把文件挂进去。所以容器内默认的 `/app/.env`
+   不存在，脚本会打出「找不到 /app/.env」并退 1（不是 bug，是如实报错）。
+2. **要用 `--env-file` 显式指定路径**（2026-12 起支持），否则脚本只会找 `<repo>/.env`。
+3. **单文件 bind mount 不允许 rename**：`os.replace` 在挂载点上会 EBUSY。脚本已处理这条——
+   捕获 EBUSY/EXDEV 后**退化为原地写**并打一行告警。代价是那一次不原子，但改前已备份，
+   断电就从备份目录 recover。
+
+**路径 A：容器内轮换（适合只能 SSH 到 NAS、不想在宿主装 Python）**
 
 ```bash
-# 先看计划（不落盘，顺便校验备份目录）
-python scripts/rotate_secrets.py --dry-run
+# 1) 一次性：把宿主 .env 挂进容器（compose 的 volumes 段，取消注释或新增这一行）
+#      - ./.env:/app/.env
+#    然后重建容器让挂载生效：
+docker compose up -d
 
-# 本地轮换四项
-python scripts/rotate_secrets.py --backup-dir D:/psluyong-env-backups
+# 2) 先看计划（不落盘，顺便校验备份目录）
+docker compose exec server python scripts/rotate_secrets.py --env-file /app/.env --dry-run
 
-# NAS 上（容器内跑，然后重启让 server 进程重新读 .env）
-docker compose exec server python scripts/rotate_secrets.py --yes --backup-dir /tmp/env-backups
+# 3) 真轮换（无人值守要 --yes；容器内没有 tty）
+docker compose exec server python scripts/rotate_secrets.py --env-file /app/.env \
+    --yes --backup-dir /tmp/env-backups
+
+# 4) 再重建一次，让服务进程重新读 .env
 docker compose up -d
 ```
+
+- `/tmp/env-backups` 在容器内，容器重建就没了；要留档请把备份目录挂到宿主目录
+  （如 `-v /volume1/docker/env-backups:/tmp/env-backups`），或轮换完立刻把
+  `ROTATED-*.txt`（里面有完整新值）拷出容器。
+- 日志里会出现一行「不允许 rename（EBUSY…），改为原地写」——那是预期行为，不是失败。
+- 生效验证：`docker exec psluyong-lite env | grep -c API_KEY` 只能证明变量还在；
+  真正验证要重启后提交一次客户端请求，或看后台登录是否要新密码。
+
+**路径 B：宿主轮换（不需要改 compose，最稳；推荐日常用）**
+
+```bash
+# 1) 在 NAS 项目目录（有 docker-compose.yml 那层）改 .env 或用脚本改
+cd /volume1/docker/psluyong-lite
+python3 scripts/rotate_secrets.py --env-file ./.env --yes   # 宿主有 python3 时
+#    没有 python3 就手工改 .env 里那几行（备份到项目目录外）
+
+# 2) 重建容器（必做，否则进程还是旧值）
+docker compose up -d
+
+# 3) 管理员密码必须单独落库（init_seed 只在「查无此用户」时建号）
+docker compose exec server flask reset-password --username admin --password '<新密码>'
+
+# 4) 自检
+curl -fsS http://127.0.0.1:8080/health/ready
+```
+
+> 两条路共同的边界：脚本**不会替你重启服务、也不会替你改员工客户端配置**。
+> 改了 `API_KEY` 就要逐台更新客户端，不更新的机器会持续 401 并堆在离线队列里。
+> 第三方推送凭证不在脚本管辖范围（只能去对方平台重置）。
 
 只换其中几项、暂时不动 `API_KEY`（避免逐台跑员工机）：
 
@@ -909,7 +1018,7 @@ docker compose exec server flask reset-password --username ops --password '<新�
 1. GitHub 上的旧对象不会因 force-push 立刻消失（`raw.githubusercontent.com/<owner>/<repo>/<旧SHA>/.env` 仍可访问），
    轮换后可向 GitHub Support 提工单请求清理缓存对象；**把仓库转 Private 是最快的止血**。
 2. 泄露过的值一律当「已公开」，任何环境都不再复用。
-3. 查审计日志有无异常登录：后台「审计日志」页，或 `app.db` 的 `audit_log` 表。
+3. 查审计日志有无异常登录：后台「操作日志」页，或 `app.db` 的 `audit_log` 表。
 
 ---
 
@@ -918,8 +1027,15 @@ docker compose exec server flask reset-password --username ops --password '<新�
 `.github/workflows/release.yml` 在推 `v*` tag（或手动触发）时产出两件东西，
 NAS 上不再 `--build`：
 
+> **只有测试全绿才会产出**：两个产出 job 都 `needs: [test]`，而 `test` job 是
+> `uses: ./.github/workflows/tests.yml`（ruff + pytest 双平台矩阵 + client
+> typecheck/test/build，与日常 PR 跑的是同一份）。没这道门禁时打 tag 直接进
+> build-push，884 例里挂了几条也照样推镜像，而且没有任何地方能看出来。
+> `tests.yml` 同时保留 `push` / `pull_request` 独立触发，分支保护不受影响。
+
 1. **服务端镜像**：`ghcr.io/<owner>/psluyong-lite:<版本>` 与 `:sha-<短SHA>`。
    只推不可变 tag，**不推 `latest`**，避免 NAS 上的版本悄悄漂移。
+   （因此 compose 里 `PSLUYONG_IMAGE_TAG` 是必填项，见 §5.1。）
 2. **Windows 安装包**：工件 `windows-installer-<版本>`，NSIS exe。
 
 ### 8.1 NAS 使用流水线镜像（推荐）

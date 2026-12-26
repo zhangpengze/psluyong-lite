@@ -70,12 +70,15 @@ function toast(text: string, type: ToastType = 'success', duration?: number): nu
     const existing = toasts.value.find((t) => `${t.type}:${t.text}` === key)
     if (existing) return existing.id
   }
+  for (const [textKey, time] of lastShown) {
+    if (now - time >= 1200) lastShown.delete(textKey)
+  }
   lastShown.set(key, now)
 
   const item: ToastItem = { id: ++seq, type, text }
   toasts.value.push(item)
-  // 错误往往带着需要读完的处理建议；成功提示 3 秒，错误给 8 秒
-  const life = duration ?? (type === 'error' ? 8000 : 3000)
+  // 错误往往带着需要读完的处理建议；成功提示 1.8 秒，错误给 8 秒
+  const life = duration ?? (type === 'error' ? 8000 : type === 'warning' ? 4800 : 1800)
   if (life > 0) scheduleDismiss(item.id, life)
   return item.id
 }

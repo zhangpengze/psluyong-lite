@@ -39,11 +39,13 @@ describe('useToast', () => {
     expect(toasts.value).toHaveLength(2)
   })
 
-  it('默认 3 秒后自动消失，duration=0 常驻', () => {
+  it('普通提示 1.8 秒后自动消失，duration=0 常驻', () => {
     toast('会消失', 'info')
     toast('常驻', 'error', 0)
 
-    vi.advanceTimersByTime(3100)
+    vi.advanceTimersByTime(1799)
+    expect(toasts.value.map((t) => t.text)).toEqual(['会消失', '常驻'])
+    vi.advanceTimersByTime(1)
     expect(toasts.value.map((t) => t.text)).toEqual(['常驻'])
   })
 

@@ -33,6 +33,17 @@ def test_health_stays_liveness_only(client):
     # 不要用本机时钟算"今天"（容器 TZ / 员工机时间漂移会让今日统计错一天）
     assert body["max_upload_mb"] >= 1
     assert body["today"] == business_today().isoformat()
+    assert body["runtime"]["fingerprint"]
+    assert body["runtime"]["started_at"]
+    assert body["runtime"]["source_changed"] is False
+
+
+def test_runtime_identity_is_consistent_between_health_and_page(client):
+    health = client.get("/health").get_json()["runtime"]
+    page = client.get("/login").get_data(as_text=True)
+    assert f'name="runtime-fingerprint" content="{health["fingerprint"]}"' in page
+    assert f'name="runtime-started" content="{health["started_at"]}"' in page
+    assert "runtime-check.js" in page
 
 
 # ---------- 致命项：数据库 ----------

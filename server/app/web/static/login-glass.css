@@ -1,0 +1,59 @@
+
+*{box-sizing:border-box}
+body{margin:0;min-height:100svh;display:flex;flex-direction:column;background:linear-gradient(125deg,#fff,#ebf3fa 55%,#dae9f6);color:#142941;font:16px "Microsoft YaHei",sans-serif;--muted:#50677d;--panel:#ffffff70;--line:#fff;--field:#ffffffb8;--stroke:#17386829}
+html[data-theme="dark"] body{background:linear-gradient(125deg,#111922,#222f40 65%,#101820);color:#f3f8ff;--muted:#bacadd;--panel:#202a39a6;--line:#ffffff36;--field:#101b2bc9;--stroke:#ffffff30;color-scheme:dark}
+#hills{position:fixed;bottom:0;left:0;width:100%;height:55vh;z-index:-1;opacity:.23;mask-image:linear-gradient(transparent,#000 38%,#000 79%,#0009)}
+html[data-theme="dark"] #hills{opacity:.48}
+html[data-theme="dark"] .icon-Sun,html:not([data-theme="dark"]) .icon-Moon,
+#pw-toggle[aria-pressed="true"] .icon-Eye,#pw-toggle[aria-pressed="false"] .icon-EyeOff{display:none}
+#theme svg{stroke-width:1.7}
+footer{flex-wrap:wrap;justify-content:space-between}
+html[data-theme="light"]{color-scheme:light}
+header,footer{display:flex;align-items:center;gap:12px;padding:30px 5%}
+header{font-size:22px;font-weight:600}
+footer{font-size:14px;color:var(--muted)}
+button,input{font:inherit;color:inherit;border:0;background:none}
+button{cursor:pointer;display:grid;place-items:center}
+button:hover{color:#388aef}
+button svg,.field svg{width:20px;height:20px;stroke-width:1.7}
+#theme{position:relative;display:grid;place-items:center;margin-left:auto;border-radius:50%;background:var(--panel);border:1px solid var(--line);width:42px;height:42px}
+#theme:focus-within{outline:2px solid #3279e2}
+#mode{position:absolute;inset:0;width:100%;opacity:0;cursor:pointer}
+main{flex:1;display:flex;align-items:center;justify-content:space-between;margin:auto;width:min(1080px,90%)}
+#books{width:53%;height:auto;max-height:72svh;object-fit:contain}
+#login-card{
+  isolation:isolate;position:relative;width:min(408px,100%);padding:40px;
+  border:1px solid var(--line);border-radius:24px;
+  background:linear-gradient(145deg,var(--panel),transparent 84%);
+  box-shadow:0 22px 52px -18px #16375940,inset 0 1px 2px var(--line);
+  backdrop-filter:blur(10px) saturate(125%);
+}
+#login-card>.qg-lens,#login-card>.qg-light,.field>.qg-lens{position:absolute;z-index:-1;border-radius:inherit}
+.field.qg-host:has(>input:focus-visible){outline:none}
+h1{margin:0 0 28px;font-size:28px}
+label{display:block;margin:20px 0 9px;font-size:15px}
+.field{position:relative;isolation:isolate;display:flex;align-items:center;gap:10px;padding:0 14px;background:var(--field);border:1px solid var(--stroke);border-radius:10px;height:48px;color:var(--muted)}
+.field:focus-within{border-color:#3279e2;box-shadow:0 0 0 3px #387eed24}
+.field:has([aria-invalid="true"]){border-color:#cc4545}
+@media(forced-colors:active){.field:focus-within,.field.qg-host:has(>input:focus-visible){outline:2px solid Highlight}}
+input{width:0;flex:1;outline:none;color:#132b43}
+html[data-theme="dark"] input{color:white}
+input::placeholder{color:var(--muted);font-size:14px}
+#pw-toggle{padding:10px;margin-right:-10px}
+#login-submit{border-radius:10px;width:100%;height:48px;background:linear-gradient(170deg,#236bdb,#134aba);color:white;box-shadow:inset 0 1px 1px #ffffff80,0 5px 13px #1754c42b;font-weight:600}
+#login-submit:hover{filter:brightness(1.08)}
+#login-submit{margin-top:32px}
+#login-submit:disabled{cursor:wait}
+.flash,.field-error,#caps{font-size:14px;margin-top:6px;overflow-wrap:anywhere}
+.flash.error,.field-error{color:#ad2323}
+html[data-theme="dark"] :is(.flash.error,.field-error){color:#ffaaa6}
+.runtime-stale{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border:1px solid var(--stroke);border-radius:10px;background:var(--panel)}
+.runtime-stale[hidden]{display:none}
+@media(max-height:680px){
+  header,footer{padding-block:12px}
+  #books{max-height:70vh;object-fit:contain}
+  #login-card{padding-block:24px}
+  h1{margin-bottom:16px}
+  #login-submit{margin-top:24px}
+}
+@media(max-width:850px){#books{display:none}main,footer{justify-content:center}header{font-size:18px;padding-block:20px}#login-card{padding:30px 24px}}

@@ -16,6 +16,7 @@ from dotenv import load_dotenv
 BASE_DIR = Path(__file__).resolve().parent.parent  # server/
 # 统一在仓库根目录放 .env，不论从哪个目录启动都能读到
 load_dotenv(BASE_DIR.parent / ".env")
+DISPLAY_TIMEZONE = os.getenv("TZ", "Asia/Shanghai").strip() or "Asia/Shanghai"
 
 if sys.platform == "win32":
     # Windows 上 Python 会采信 TZ 环境变量，但 tz 数据库缺失时 tzset() 会退化成 UTC，
@@ -26,6 +27,8 @@ if sys.platform == "win32":
 DATA_DIR = Path(os.getenv("DATA_DIR", BASE_DIR / "data"))
 IMAGES_DIR = Path(os.getenv("IMAGES_DIR", DATA_DIR / "images"))
 BACKUP_DIR = Path(os.getenv("BACKUP_DIR", DATA_DIR / "backups"))
+# 年度归档默认仍落在数据卷内。部署到独立盘时只改环境变量，不在后台改物理路径。
+ARCHIVE_DIR = Path(os.getenv("ARCHIVE_DIR", DATA_DIR / "archive"))
 
 
 def _required(name: str) -> str:
@@ -61,29 +64,20 @@ class Config:
     ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD") or _required("ADMIN_PASSWORD")
 
     # 日报
+    REPORT_FAILURE_COUNT = max(1, int(os.getenv("REPORT_FAILURE_COUNT", "3")))
+    REPORT_DROP_PERCENT = max(1, min(100, int(os.getenv("REPORT_DROP_PERCENT", "30"))))
+    REPORT_QUALITY_DROP = max(1, int(os.getenv("REPORT_QUALITY_DROP", "5")))
     DAILY_REPORT_HOUR = int(os.getenv("DAILY_REPORT_HOUR", "18"))
     DAILY_REPORT_MINUTE = int(os.getenv("DAILY_REPORT_MINUTE", "0"))
-    # 次日终版巡检时点。18:00 推出去的是「当日快报」，18:00 之后员工加班补录的
-    # 记录（work_date 仍是当天）不在里面；第二天这个点重算一遍才是终版——
-    # 内容变了才补推「（终版）」，没变一条消息都不发。
-    # 同时兜住"18:00 服务没起来、当天完全没推"：这是 MemoryJobStore 补不回来的。
     REPORT_FINAL_HOUR = int(os.getenv("REPORT_FINAL_HOUR", "8"))
     REPORT_FINAL_MINUTE = int(os.getenv("REPORT_FINAL_MINUTE", "30"))
-    # 巡检时往前看几天找"没推成功的日报"，只汇总成一条运维告警，
-    # 不自动往群里补推（否则一次宕机 5 天，群里会被 5 份旧日报淹没）
-    REPORT_MISS_LOOKBACK_DAYS = int(os.getenv("REPORT_MISS_LOOKBACK_DAYS", "7"))
-
-    # 失败即时告警：录用失败立刻推群，不等当天日报
-    ALERT_ON_FAILURE = os.getenv("ALERT_ON_FAILURE", "1") == "1"
-    # 告警最小间隔秒数：PS 故障时批量失败不会把群刷爆
-    ALERT_MIN_INTERVAL_S = int(os.getenv("ALERT_MIN_INTERVAL_S", "5"))
 
     # 其他
-    TZ = os.getenv("TZ", "Asia/Shanghai")
+    TZ = DISPLAY_TIMEZONE
     ENABLE_SCHEDULER = os.getenv("ENABLE_SCHEDULER", "1") == "1"
 
     # 数据库备份：每天自动一份，保留最近 N 份；手动随时 python -m server.backup
-    BACKUP_KEEP = int(os.getenv("BACKUP_KEEP", "10"))
+    BACKUP_KEEP = int(os.getenv("BACKUP_KEEP", "30"))
     BACKUP_HOUR = int(os.getenv("BACKUP_HOUR", "3"))
     BACKUP_MINUTE = int(os.getenv("BACKUP_MINUTE", "30"))
 
@@ -91,7 +85,16 @@ class Config:
     # 数据库有备份而图片没有，等于只保住了索引——这才是最容易丢的东西。
     IMAGES_MIRROR_DIR = os.getenv("IMAGES_MIRROR_DIR", "").strip()
 
-    # 图片占用告警阈值（GB）：超过就推一次群，一天最多一次，避免刷屏
+    # 年度归档。首选路径由部署层的 ARCHIVE_DIR 决定；后台不提供修改入口。
+    ARCHIVE_ENABLED = os.getenv("ARCHIVE_ENABLED", "1") == "1"
+    ARCHIVE_MONTH = int(os.getenv("ARCHIVE_MONTH", "1"))
+    ARCHIVE_DAY = int(os.getenv("ARCHIVE_DAY", "2"))
+    ARCHIVE_HOUR = int(os.getenv("ARCHIVE_HOUR", "2"))
+    ARCHIVE_MINUTE = int(os.getenv("ARCHIVE_MINUTE", "30"))
+    ARCHIVE_BATCH_SIZE = max(1, int(os.getenv("ARCHIVE_BATCH_SIZE", "200")))
+    ARCHIVE_MIN_FREE_PERCENT = max(0, min(100, float(os.getenv("ARCHIVE_MIN_FREE_PERCENT", "20"))))
+
+    # 图片占用告警阈值（GB）：超过在系统状态页标红并记日志，只站内展示
     DISK_ALERT_GB = float(os.getenv("DISK_ALERT_GB", "20"))
 
     # 回收站保留期：软删除超过 N 天的记录连同图片彻底清理；0 = 不自动清理。
@@ -100,24 +103,16 @@ class Config:
     RETENTION_HOUR = int(os.getenv("RETENTION_HOUR", "3"))
     RETENTION_MINUTE = int(os.getenv("RETENTION_MINUTE", "50"))
 
-    # 独立告警 webhook：不经过日报通道，避免通道权限/白名单故障时
-    # 日报和运维告警一起静默。支持 generic / feishu / wecom / dingtalk。
-    ALERT_WEBHOOK_URL = os.getenv("ALERT_WEBHOOK_URL", "").strip()
-    ALERT_WEBHOOK_TYPE = os.getenv("ALERT_WEBHOOK_TYPE", "generic").strip().lower()
+    # 生成诊断原始事件只保留近期排障所需窗口；长期问题聚合留在 generation_issues。
+    GENERATION_EVENT_RETENTION_DAYS = int(os.getenv("GENERATION_EVENT_RETENTION_DAYS", "90"))
+    GENERATION_EVENT_RETENTION_HOUR = int(os.getenv("GENERATION_EVENT_RETENTION_HOUR", "3"))
+    GENERATION_EVENT_RETENTION_MINUTE = int(os.getenv("GENERATION_EVENT_RETENTION_MINUTE", "40"))
 
     # 业务时区：所有"今日"统计与日报日期的唯一依据，与容器 TZ 解耦。
     # 改这个等于改日期边界（例如换成 UTC 会让 08:00 前的记录算前一天）。
     BUSINESS_TIMEZONE = os.getenv("BUSINESS_TIMEZONE", "Asia/Shanghai").strip() or "Asia/Shanghai"
 
-    # 日报/告警的出站通道名（bot/notifier.py 注册表）。默认空 = 未接入推送，
-    # 日报只生成存档、不发送；接入通道后改这里，业务代码不用动。
-    REPORT_SENDER = os.getenv("REPORT_SENDER", "").strip().lower()
-
-    # 外部告警开关：备份失败 / 图片镜像失败 / 磁盘超阈值 / 定时日报推送失败时推群。
-    # 复用日报的推送通道，没配就只记日志 + 落本地告警流水。
-    ALERT_ON_OPS_FAILURE = os.getenv("ALERT_ON_OPS_FAILURE", "1") == "1"
-
 
 def ensure_dirs() -> None:
-    for path in (DATA_DIR, IMAGES_DIR, BACKUP_DIR):
+    for path in (DATA_DIR, IMAGES_DIR, BACKUP_DIR, ARCHIVE_DIR):
         path.mkdir(parents=True, exist_ok=True)

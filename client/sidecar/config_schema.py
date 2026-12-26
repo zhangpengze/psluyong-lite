@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import Any
 
 
 def app_data_dir() -> Path:
@@ -42,17 +43,25 @@ class ClientConfig:
     api_key: str = ""
     employee_name: str = ""
     ps_path: str = ""
-    output_dir: str = field(default_factory=lambda: str(Path.home() / "Documents" / "期刊录用"))
+    # 钉住的 Photoshop 版本（版本专属 COM ProgID，如 Photoshop.Application.180）。
+    # 空 = 自动：沿用版本无关 ProgID + 最高版本识别，单版本机器无需关心。
+    ps_progid: str = ""
+    output_dir: str = field(default_factory=lambda: str(Path.home() / "Documents" / "期刊投稿"))
+    # 成品自动备份：只在本机额外复制一份，不参与服务器上传
+    backup_enabled: bool = False
+    backup_dir: str = ""
     jpg_quality: int = 10
     auto_clear: bool = True
     last_template_id: str = ""
     last_partner: str = ""
-    # 上次生成用的作者：下次打开自动带出，同一位作者连投多篇不用重复打
-    last_author: str = ""
-    # 合作伙伴名单：员工自己维护，存本机，断网也能选
+    # 合作代理名单：员工自己维护，存本机，断网也能选
     partners: list[str] = field(default_factory=list)
     # PSD 模板所在目录（员工把模板文件拷进去即可）
     template_dir: str = field(default_factory=lambda: str(DEFAULT_TEMPLATE_DIR))
+    # 每个 PSD 由本机维护的所属期刊与主界面是否展示
+    template_catalog: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # 员工在本机维护的期刊预设，上传 PSD 后从这里选择所属期刊
+    journal_presets: list[str] = field(default_factory=list)
     # 模板里两组待替换的查找文字（全局固定，和原项目一致，在设置页修改）
     author_placeholder: str = "{{作者}}"
     title_placeholder: str = "{{标题}}"
@@ -73,26 +82,30 @@ class ClientConfig:
     history_win_y: int = -1
     settings_win_x: int = -1
     settings_win_y: int = -1
-    # 界面主题：dark / light，跟随系统不做自动判断，员工在设置里切换
     theme: str = "dark"
+    notice_enabled: bool = True
+    notice_position: str = "center"
+    notice_duration_ms: int = 3800
+    # 新手引导只在首次启动弹一次；完成或跳过后落盘，换窗口/清缓存都不会再弹
+    setup_wizard_done: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
 
 
 def clean_partners(value: object) -> list[str]:
-    """规整名单：去空行、去首尾空格、去重（保持原顺序）、限长度。
+    """兼容旧调用：列表规整，同时把超过上限视为已规范的结果。
 
-    设置页是"一行一个名字"的文本框，员工常顺手粘贴出一堆空行和重复项，
-    这里统一收口，避免同一台机器上出现"华东出版社"两条。
+    HTTP 写入的严格拒绝在 config_validate.sanitize_config_patch 中完成；
+    这里仍用于读取坏配置时逐字段纠正。
     """
     if not isinstance(value, (list, tuple)):
         return []
     cleaned: list[str] = []
     seen: set[str] = set()
     for raw in value:
-        name = str(raw).strip()[:MAX_NAME_LEN]
-        if not name or name in seen:
+        name = str(raw).strip()
+        if not name or len(name) > MAX_NAME_LEN or name in seen:
             continue
         seen.add(name)
         cleaned.append(name)
@@ -101,6 +114,37 @@ def clean_partners(value: object) -> list[str]:
     return cleaned
 
 
+def clean_journal_presets(value: object) -> list[str]:
+    if not isinstance(value, (list, tuple)):
+        return []
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in value:
+        name = str(raw).strip()[:200]
+        if not name or name.casefold() in seen:
+            continue
+        seen.add(name.casefold())
+        cleaned.append(name)
+        if len(cleaned) >= 200:
+            break
+    return cleaned
+
+
 def template_dir_of(cfg: "ClientConfig") -> Path:
     """配置为空时回落到默认目录，避免空字符串变成当前工作目录"""
     return Path(cfg.template_dir) if cfg.template_dir else DEFAULT_TEMPLATE_DIR
+
+
+def clean_template_catalog(value: object) -> dict[str, dict[str, Any]]:
+    """只保存本机模板名、手工归属期刊名、是否展示；坏项丢弃。"""
+    if not isinstance(value, dict):
+        return {}
+    cleaned: dict[str, dict[str, Any]] = {}
+    for raw_name, raw in value.items():
+        name = str(raw_name or "").strip()
+        if not name or len(name) > 255 or not isinstance(raw, dict):
+            continue
+        journal = str(raw.get("journal") or "").strip()[:200]
+        shown = raw.get("show", True)
+        cleaned[name] = {"journal": journal, "show": bool(shown)}
+    return cleaned

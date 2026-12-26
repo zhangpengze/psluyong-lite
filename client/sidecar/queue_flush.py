@@ -41,35 +41,54 @@ BLOCKING_STATUS = frozenset({401, 403, 404})
 _FLUSH_LOCK = threading.Lock()
 
 
-def flush(client) -> dict:
+def flush(client, cfg=None) -> dict:
     """按顺序补传。已有补传在进行时立刻返回当前积压，不排队、不重复提交。"""
     from . import queue
 
+    cfg = cfg or queue.load_config()
     if not _FLUSH_LOCK.acquire(blocking=False):
         logger.info("补传已在进行中，本次跳过（多窗口/按钮与定时器会同时触发）")
-        return queue.empty_result()
+        return queue.empty_result(cfg)
     try:
-        return _flush_locked(client, queue)
+        return _flush_locked(client, queue, cfg)
     finally:
         _FLUSH_LOCK.release()
 
 
-def _flush_locked(client, queue) -> dict:
+def _receipt(item, **changes):
+    from . import settler, task_paths
+    from .worker import write_json_atomic
+
+    folder = task_paths.task_dir(settler.app_data_dir(), item.get("task_id"))
+    if folder and folder.is_dir():
+        # 补传失败记录只更新回执，保留原出图错误和 ok=False。
+        if item["fields"].get("status") == "success" and (changes.get("uploaded") or changes.get("duplicate")):
+            changes.update(ok=True, error="", dead_lettered=False)
+        write_json_atomic(folder / "delivery.json", {"queued": False, **changes})
+
+
+def _flush_locked(client, queue, cfg) -> dict:
     """真正的补传循环。
 
     - 网络不通（status=0）：立即停，后面的大概率也失败，且记录不该被计数
     - 服务端 5xx：可能是整体故障也可能是单条毒记录——计数 +1，连续多条
       5xx 才停；单条累计 MAX_ATTEMPTS 次转死信
-    - 400/409/422（数据本身不合法）：删记录跳过，不值得重试
+    - 400/409/422：确认重复则结束；其他被拒成品留档，等待人工处理
     - 401/403/404（环境/配置问题）：**保留**并标 blocked，立即停本轮
       （同一个 Key/地址对整批都一样，继续试只会把剩下每条都标一遍）
     - 429 及其他 4xx：保留，停本轮，不计失败次数
     - 成品图两边都找不到：转死信留档，**不提交**（旧版会不带图建一条无图记录）
 
     返回值里的 blocked 是**当前**受阻条目数（不是本轮新增），界面直接显示；
-    lost 是本轮因为缺图转死信的条数。
+    lost 是本轮转入死信留档、需要人工处理的条数（缺图、文件超限、
+    内容冲突、原记录已删除等）；界面文案统一为“需人工处理”。
     """
     from .api_client import ServerError
+    from . import server_config
+
+    # 未配置服务器：不发起网络请求。积压原样保留，配置后下一轮自动补传。
+    if not server_config.configured(cfg):
+        return queue.empty_result(cfg)
 
     pruned = image_buffer.prune(queue.QUEUE_DIR, queue.DEAD_DIR)
     if pruned:
@@ -80,20 +99,24 @@ def _flush_locked(client, queue) -> dict:
     block_reason = ""
     for path in queue.pending():
         item = queue.load(path)
-        if item is None:
+        if item is None or not item.get("fields"):
             # 损坏文件移入死信留档（保留原始内容供排查），而不是悄悄删掉
             raw = path.read_text(encoding="utf-8", errors="replace")[:4000]
             queue.to_dead(path, {"corrupt_raw": raw}, "文件损坏")
             skipped += 1
             continue
+        if not queue.belongs(item, cfg):
+            continue
         image_path, image_lost = image_buffer.locate(item)
-        if image_lost:
-            # 声明过有图却哪都找不到：宁可留档也不能建成一条无图记录
+        if image_lost or (not image_path and item["fields"].get("status") == "success"):
             queue.to_dead(path, item, "成品图已不在（缓冲和原目录都找不到），不能当作无图记录提交")
+            # 声明过有图却哪都找不到：宁可留档也不能建成一条无图记录
+            _receipt(item, dead_lettered=True, upload_message="图片缺失，请恢复原文件后重新上传")
             lost += 1
             continue
         try:
-            client.submit_record(item["fields"], image_path)
+            record = client.submit_record(item["fields"], image_path)
+            _receipt(item, uploaded=True, dead_lettered=False, record_id=record.get("id"), upload_message="")
             queue.remove(path, item)
             sent += 1
             consecutive_5xx = 0
@@ -108,6 +131,7 @@ def _flush_locked(client, queue) -> dict:
                 item["failures"] = failures
                 if failures >= MAX_ATTEMPTS:
                     queue.to_dead(path, item, f"连续 {failures} 次服务端错误: {e.message}")
+                    _receipt(item, dead_lettered=True, upload_message=e.message)
                     continue
                 queue.rewrite(path, item)
                 if consecutive_5xx >= CONSECUTIVE_5XX_LIMIT:
@@ -120,11 +144,82 @@ def _flush_locked(client, queue) -> dict:
                 # 留在队列里会让每一轮都从这里 break，后面的记录永远补不了。
                 reason = f"HTTP 413: {e.message}"
                 queue.to_dead(path, item, reason)
+                _receipt(item, dead_lettered=True, upload_message=reason)
                 lost += 1
                 logger.error("补传转入死信（文件超限）: %s -> %s", path.name, reason)
                 continue
 
             if e.status in DISCARD_STATUS:
+                duplicate = e.status == 409 and e.payload.get("duplicate") is True
+                if duplicate:
+                    data = e.payload.get("data")
+                    record_id = data.get("id") if isinstance(data, dict) else None
+                    same_label = e.payload.get("same_attempt")
+                    image_known = isinstance(data, dict) and "has_image" in data
+                    image_on_server = data.get("has_image") is True if isinstance(data, dict) else False
+                    if same_label is True and (type(record_id) is not int or record_id <= 0):
+                        # 无编号的 409 不能当作“同一条已成功”。留在队列等下一轮，
+                        # 服务端恢复幂等后会带回原记录；不把员工工作误记成已同步。
+                        item["blocked"] = True
+                        item["blocked_reason"] = "服务器返回重复但未提供记录编号，请稍后重试"
+                        queue.rewrite(path, item)
+                        break
+                    if type(record_id) is not int or record_id <= 0:
+                        # 旧服务端兼容：没有编号的重复回执沿用旧契约，避免
+                        # 让已经在服务器上的积压永远退不出去。
+                        _receipt(item, duplicate=True, upload_message=e.message)
+                        queue.remove(path, item)
+                        skipped += 1
+                        continue
+                    if e.payload.get("code") == "RECORD.IDEMPOTENCY_CONFLICT":
+                        reason = "服务器已有同业务键的其它记录；本次内容不同，请核对后再处理"
+                        queue.to_dead(path, item, reason)
+                        _receipt(item, uploaded=False, duplicate=False,
+                                 dead_lettered=True, upload_message=reason)
+                        lost += 1
+                        continue
+                    if e.payload.get("deleted") is True:
+                        reason = "服务器原记录已移入回收站；本次未重新入账，请核对后再处理"
+                        queue.to_dead(path, item, reason)
+                        _receipt(item, uploaded=False, duplicate=False,
+                                 dead_lettered=True, upload_message=reason)
+                        lost += 1
+                        continue
+                    probe = getattr(client, "has_image", None)
+                    if not image_known and probe is not None:
+                        try:
+                            image_on_server = bool(probe(record_id))
+                        except Exception:  # noqa: BLE001 - 查询失败不把已入库记录退回重传
+                            image_on_server = False
+                    message = (
+                        "服务器已有这条记录，原图已保留，本次未替换"
+                        if image_on_server else
+                        "服务器已有这条记录，但未能确认原图；请核对服务器图片"
+                    )
+                    _receipt(item, duplicate=True, upload_message=message, record_id=record_id)
+                    queue.remove(path, item)
+                    skipped += 1
+                    continue
+                if not duplicate and (image_path or (e.status == 400 and e.payload.get("preserve"))):
+                    reason = f"HTTP {e.status}: {e.message}"
+                    queue.to_dead(path, item, reason)
+                    _receipt(item, uploaded=False, duplicate=False, dead_lettered=True, upload_message=reason)
+                    lost += 1
+                    continue
+                if not duplicate and e.status == 422 and item["fields"].get("status") == "failed":
+                    # 旧客户端曾把失败尝试塞进投稿队列；服务端现在要求失败走
+                    # 诊断接口。这类旧毒条目无图可补，保留会永久堵队，转死信
+                    # 留档但不计入 upsert 丢失数量。
+                    reason = f"HTTP 422: {e.message}"
+                    queue.to_dead(path, item, reason)
+                    _receipt(item, uploaded=False, duplicate=False, dead_lettered=True, upload_message=reason)
+                    continue
+                data = e.payload.get("data")
+                record_id = data.get("id") if isinstance(data, dict) else None
+                _receipt(
+                    item, duplicate=duplicate, upload_message=e.message,
+                    **({"record_id": record_id} if type(record_id) is int else {}),
+                )
                 logger.info("补传丢弃（这条数据服务端不接受）: %s -> %s", path.name, e.message)
                 queue.remove(path, item)
                 skipped += 1
@@ -151,9 +246,9 @@ def _flush_locked(client, queue) -> dict:
         "sent": sent,
         "skipped": skipped,
         "lost": lost,
-        "remaining": len(queue.pending()),
+        "remaining": len(queue.scoped(queue.pending(), cfg)),
         # 直接数以目录为准：dead 计数器含本轮新转入的，再加目录数会算两遍
-        "dead": len(queue.dead_letters()),
-        "blocked": len(queue.blocked_items()),
+        "dead": len(queue.scoped(queue.dead_letters(), cfg)),
+        "blocked": len(queue.blocked_items(cfg)),
         "block_reason": block_reason,
     }

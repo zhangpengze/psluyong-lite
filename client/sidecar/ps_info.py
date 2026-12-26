@@ -32,4 +32,7 @@ def _resolve_ps(cfg) -> PSInstall:
     COM 连接本身用版本无关的 ProgID，装哪版都能连，所以识别不到
     也不该拦住生成（员工可以手动指定路径）。
     """
-    return detect_photoshop(getattr(cfg, "ps_path", "") or "")
+    return detect_photoshop(
+        getattr(cfg, "ps_path", "") or "",
+        getattr(cfg, "ps_progid", "") or "",
+    )

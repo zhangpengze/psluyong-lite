@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import date
-
 import pytest
 
 from tests.conftest import API_KEY, post_login
@@ -14,8 +12,9 @@ AUTH = {"X-API-Key": API_KEY}
 def _submit(client, make_image, **overrides):
     payload = {
         "employee_name": "张三",
-        "template_name": "录用通知模板",
-        "partner_name": "示例合作伙伴",
+        "template_name": "教育研究",
+        "journal_name": "教育研究",
+        "partner_name": "示例合作代理",
         "author": "李四",
         "title": "基于深度学习的图像分割研究",
         "client_machine": "DESKTOP-001",
@@ -48,6 +47,13 @@ def test_wrong_password_rejected(client):
 def test_submit_requires_api_key(client):
     resp = client.post("/api/v1/records", data={"employee_name": "张三"})
     assert resp.status_code == 401
+
+
+def test_new_record_requires_journal_name_not_template_fallback(client, clean_db, sample_image):
+    resp = _submit(client, sample_image, journal_name="")
+    assert resp.status_code == 400
+    assert "缺少所属期刊" in resp.get_json()["error"]
+    assert client.get("/api/v1/records", headers=AUTH).get_json()["total"] == 0
 
 
 def test_submit_record_with_image(client, clean_db, sample_image):
@@ -88,6 +94,16 @@ def test_detail_exposes_filename_not_server_path(client, clean_db, sample_image)
     assert listed["image_filename"] == "result.png"
 
 
+def test_generated_time_is_not_upload_time(client, clean_db, sample_image):
+    stamp = "2026-01-02T09:07:11+08:00"
+    assert _submit(client, sample_image, generated_at="2026-01-02T09:07:11").status_code == 400
+    submitted = _submit(client, sample_image, generated_at=stamp)
+    assert submitted.status_code == 201
+    repeated = _submit(client, sample_image, generated_at="2026-01-03T12:00:00Z")
+    assert repeated.status_code == 409
+    assert repeated.json["data"]["generated_at"].startswith("2026-01-02T01:07:11")
+
+
 def test_duplicate_record_rejected(client, clean_db, sample_image):
     assert _submit(client, sample_image).status_code == 201
     second = _submit(client, sample_image)
@@ -115,8 +131,8 @@ def test_same_paper_by_two_employees_allowed(client, clean_db, sample_image):
 
 def test_same_employee_two_templates_allowed(client, clean_db, sample_image):
     """同一员工同一天同一篇稿出两个期刊模板是合理业务，不能拦"""
-    assert _submit(client, sample_image, template_name="期刊A模板").status_code == 201
-    assert _submit(client, sample_image, template_name="期刊B模板").status_code == 201
+    assert _submit(client, sample_image, template_name="期刊A模板", journal_name="期刊A").status_code == 201
+    assert _submit(client, sample_image, template_name="期刊B模板", journal_name="期刊B").status_code == 201
 
 
 def test_missing_author_or_title(client, clean_db, sample_image):
@@ -126,12 +142,12 @@ def test_missing_author_or_title(client, clean_db, sample_image):
 
 def test_list_and_filter(client, clean_db, sample_image):
     _submit(client, sample_image)
-    _submit(client, sample_image, author="王五", title="另一篇稿件", partner_name="另一个伙伴")
+    _submit(client, sample_image, author="王五", title="另一篇稿件", partner_name="另一个代理")
 
     all_rows = client.get("/api/v1/records", headers=AUTH).get_json()
     assert all_rows["total"] == 2
 
-    filtered = client.get("/api/v1/records?partner=另一个伙伴", headers=AUTH).get_json()
+    filtered = client.get("/api/v1/records?partner=另一个代理", headers=AUTH).get_json()
     assert filtered["total"] == 1
     assert filtered["items"][0]["author"] == "王五"
 
@@ -153,18 +169,6 @@ def test_search_escapes_like_wildcards(client, clean_db, sample_image):
     assert client.get("/api/v1/records?q=的_", headers=AUTH).get_json()["total"] == 1
     # 普通关键词不受影响
     assert client.get("/api/v1/records?q=普通标题", headers=AUTH).get_json()["total"] == 2
-
-
-def test_stats_daily(client, clean_db, sample_image):
-    _submit(client, sample_image)
-    _submit(client, sample_image, author="王五", title="另一篇稿件")
-    _submit(client, sample_image, author="赵六", title="失败的", status="failed", error_message="PS 未运行")
-
-    stats = client.get(f"/api/v1/stats/daily?date={date.today()}", headers=AUTH).get_json()
-    assert stats["total"] == 3
-    assert stats["failed"] == 1
-    assert stats["success"] == 2
-    assert stats["by_employee"][0] == {"name": "张三", "count": 3}
 
 
 def test_viewer_cannot_write(app, clean_db, sample_image, admin_client, admin_csrf):
@@ -254,7 +258,7 @@ def test_report_run_requires_csrf(admin_client, admin_csrf, monkeypatch, tmp_pat
 
     monkeypatch.setattr(config_mod, "DATA_DIR", tmp_path)
     assert admin_client.post("/api/v1/reports/run", json={}).status_code == 403
-    resp = admin_client.post("/api/v1/reports/run", headers=admin_csrf, json={"push": False})
+    resp = admin_client.post("/api/v1/reports/run", headers=admin_csrf, json={})
     assert resp.status_code == 200, resp.get_data(as_text=True)
 
 
@@ -263,7 +267,7 @@ def test_pages_render(admin_client, clean_db, sample_image):
     for path in ("/dashboard", "/records", "/reports"):
         resp = admin_client.get(path)
         assert resp.status_code == 200, f"{path} 渲染失败"
-        assert "录用" in resp.get_data(as_text=True)
+        assert "投稿" in resp.get_data(as_text=True)
 
 
 def test_removed_pages_are_gone(admin_client):
@@ -275,65 +279,29 @@ def test_removed_pages_are_gone(admin_client):
     assert "模板管理" not in nav and "字典维护" not in nav
 
 
-def test_daily_report_contains_numbers(app, clean_db, sample_image, client):
-    _submit(client, sample_image)
-    from bot.report import build_daily_report
-
-    content = build_daily_report(app, date.today())
-    assert "总录用：1 条" in content
-    assert "按员工" not in content  # 按需求已移除该段落
-    assert "· 示例合作伙伴：1 条" in content
-    assert "- 录用通知模板：1 条" in content
-    assert "录用通知模板" in content
-
-
-def _wait_alert(calls, timeout_s=3.0):
-    import time
-
-    deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
-        if calls:
-            return True
-        time.sleep(0.05)
-    return False
-
-
-def test_failed_record_triggers_instant_alert(app, clean_db, sample_image, client, monkeypatch):
-    """失败记录提交后立刻推告警（异步线程，不阻塞接口）"""
-    calls = []
-    monkeypatch.setattr("bot.report.push_alert", lambda content: calls.append(content) or (True, "ok"))
-
+def test_failed_record_is_rejected(app, clean_db, sample_image, client):
+    """运行异常不能写入投稿；技术故障不进业务库。"""
     resp = _submit(client, sample_image, status="failed", error_message="Photoshop 未响应")
-    assert resp.status_code == 201
-
-    assert _wait_alert(calls), "失败告警没有被触发"
-    assert "Photoshop 未响应" in calls[0]
-    assert "张三" in calls[0]  # 员工名
+    assert resp.status_code == 422
 
 
-def test_success_record_does_not_alert(app, clean_db, sample_image, client, monkeypatch):
-    """成功记录不触发告警"""
-    calls = []
-    monkeypatch.setattr("bot.report.push_alert", lambda content: calls.append(content) or (True, "ok"))
-
+def test_success_record_is_accepted(app, clean_db, sample_image, client):
     resp = _submit(client, sample_image)
     assert resp.status_code == 201
 
-    assert not _wait_alert(calls, timeout_s=0.5)
 
+def test_windows_keeps_display_timezone(monkeypatch):
+    import os
+    import runpy
+    import sys
 
-def test_alert_disabled_by_config(app, clean_db, sample_image, client, monkeypatch):
-    """ALERT_ON_FAILURE=0 时连线程都不起"""
-    from server.app.config import Config
+    from server.app import config
 
-    monkeypatch.setattr(Config, "ALERT_ON_FAILURE", False)
-    calls = []
-    monkeypatch.setattr("bot.report.push_alert", lambda content: calls.append(content) or (True, "ok"))
-
-    resp = _submit(client, sample_image, status="failed")
-    assert resp.status_code == 201
-
-    assert not _wait_alert(calls, timeout_s=0.5)
+    monkeypatch.setenv("TZ", "UTC")
+    monkeypatch.setattr(sys, "platform", "win32")
+    settings = runpy.run_path(config.__file__)
+    assert settings["Config"].TZ == "UTC"
+    assert "TZ" not in os.environ
 
 
 def test_localtime_filter_converts_utc_to_config_tz(app):
@@ -347,103 +315,43 @@ def test_localtime_filter_converts_utc_to_config_tz(app):
         assert fmt(None) == "-"
 
 
-def test_failed_then_retry_backfills_same_record(client, clean_db, sample_image):
-    """失败后重试同一篇必须放行，并回填同一条记录。
-
-    真实场景：PS 没开 → 提交一条 failed → 员工修好 PS 再点一次生成。
-    旧逻辑下这次重试会被自己刚才那条失败记录判成 409「请勿重复提交」，
-    员工只能改标题造假，或等管理员去删记录。
-    """
+def test_failed_attempt_does_not_block_or_create_a_submission(client, clean_db, sample_image):
+    """失败尝试不占业务表；修好环境后第一次成功才形成唯一投稿。"""
     failed = _submit(client, sample_image, status="failed", error_message="PS 未运行")
-    assert failed.status_code == 201
-    failed_id = failed.get_json()["data"]["id"]
+    assert failed.status_code == 422
 
     retry = _submit(client, sample_image)
     assert retry.status_code == 201, retry.get_data(as_text=True)
     data = retry.get_json()["data"]
     assert data["status"] == "success"
-    assert data["id"] == failed_id, "应回填原失败记录，而不是新增一条"
-
-    # 上一次的失败原因不能丢，要并进 warnings 供排障
-    assert any("上次失败" in w and "PS 未运行" in w for w in data["warnings"])
-
-    # 统计不能被历史失败拉低：1 条记录、0 失败
     listing = client.get("/api/v1/records", headers=AUTH).get_json()
     assert listing["total"] == 1
     assert listing["items"][0]["status"] == "success"
 
 
-def test_backfill_keeps_old_image_when_commit_fails(app, client, clean_db, sample_image):
-    """回填失败记录时，旧图要等提交成功才删。
-
-    原来在提交前就删：提交若因锁超时/磁盘满失败，旧图已经没了，
-    库里那条记录却还指着它——后台点开是裂图，而且无从恢复。
-    """
-    from sqlalchemy import event
-    from sqlalchemy.exc import OperationalError
-    from sqlalchemy.orm import Session
-
+def test_failed_submission_creates_no_record_or_diagnostic_image(app, client, clean_db, sample_image):
+    """运行异常没有业务成果，不能在业务表留下无图或占位记录。"""
     from server.app.models import Record
-    from server.app.storage import resolve_image_path
 
     failed = _submit(client, sample_image, status="failed", error_message="PS 未运行")
-    assert failed.status_code == 201
+    assert failed.status_code == 422
     with app.app_context():
-        rec = Record.query.one()
-        old_image, old_thumb = resolve_image_path(rec.image_path), resolve_image_path(rec.thumb_path)
-        assert old_image and old_image.exists(), "失败记录本来就带图，否则这个用例测不到东西"
-
-    def files() -> set:
-        # 目录按日期分层，同一天其它用例的图也在这里：只跟快照比，不假设目录是空的
-        return {p.name for p in old_image.parent.iterdir()}
-
-    before = files()
-    fired: list = []
-
-    def fail_once(_session):
-        if not fired:
-            fired.append(1)
-            raise OperationalError("INSERT", {}, Exception("database is locked"))
-
-    event.listen(Session, "before_commit", fail_once)
-    try:
-        with pytest.raises(OperationalError):
-            _submit(client, sample_image)  # 修好 PS 后重试同一篇 → 回填
-    finally:
-        event.remove(Session, "before_commit", fail_once)
-    assert fired, "提交根本没有走到失败点，用例是假绿"
-
-    assert old_image.exists(), "提交失败了，旧图不该被删"
-    assert files() == before, "刚落盘的新图没人引用：必须清掉，否则是一张永远删不掉的孤儿图"
-    with app.app_context():
-        rec = Record.query.one()
-        assert rec.status == "failed" and resolve_image_path(rec.image_path) == old_image
-
-    # 下一次正常提交：回填成功，这时旧图才被删
-    assert _submit(client, sample_image).status_code == 201
-    assert not old_image.exists()
-    with app.app_context():
-        rec = Record.query.one()
-        new_image = resolve_image_path(rec.image_path)
-        assert rec.status == "success" and new_image.exists() and new_image != old_image
-    assert files() == (before - {old_image.name, old_thumb.name}) | {new_image.name, new_image.with_name(new_image.stem + "_thumb.jpg").name}
+        assert Record.query.count() == 0
 
 
-def test_repeated_failure_keeps_one_row(client, clean_db, sample_image):
-    """连续失败三次也只留一条记录，最新原因覆盖旧的"""
+def test_repeated_failure_creates_no_business_rows(client, clean_db, sample_image):
     for i in range(3):
         resp = _submit(client, sample_image, status="failed", error_message=f"第{i + 1}次失败")
-        assert resp.status_code == 201
+        assert resp.status_code == 422
 
     listing = client.get("/api/v1/records", headers=AUTH).get_json()
-    assert listing["total"] == 1
-    assert listing["items"][0]["error_message"] == "第3次失败"
+    assert listing["total"] == 0
 
 
 def test_success_then_duplicate_still_rejected(client, clean_db, sample_image):
     """成功记录之间仍然要判重——修复失败重试不能把真正的重复录入也放过去"""
     assert _submit(client, sample_image).status_code == 201
-    dup = _submit(client, sample_image, status="failed", error_message="重试")
+    dup = _submit(client, sample_image)
     assert dup.status_code == 409 and dup.get_json()["duplicate"] is True
 
 
@@ -465,3 +373,23 @@ def test_export_without_truncation_has_no_header(client, clean_db, sample_image)
     resp = client.get("/api/v1/records/export", headers=AUTH)
     assert resp.status_code == 200
     assert "X-Export-Truncated" not in resp.headers
+
+
+def test_concurrent_success_and_failure_never_downgrade_business_status(app, client, clean_db, sample_image):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from server.app.models import Record
+
+    barrier = Barrier(2)
+
+    def retry(status):
+        with app.test_client() as worker:
+            barrier.wait(timeout=5)
+            return _submit(worker, sample_image, status=status).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        success, failure = pool.map(retry, ["success", "failed"])
+    assert success in (201, 409) and failure == 422
+    with app.app_context():
+        assert Record.query.one().status == "success"

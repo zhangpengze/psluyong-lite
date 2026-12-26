@@ -1,0 +1,11 @@
+<section class="first-use" aria-labelledby="start-heading">
+  {% if acceptance_home %}<img src="{{ url_for('static', filename='journal.svg', v=asset_version()) }}" alt="">{% endif %}
+  <h2 id="start-heading">等待首条录用记录</h2>
+  <p>员工端上传首条记录后，刷新即可查看{{ '投稿趋势、期刊分布和代理明细' if acceptance_home else '生成情况和代理明细' }}。</p>
+  <ol>
+    <li><b>连接员工端</b>检查服务器连接。{% if me.is_admin %}<a href="{{ url_for('web.data_health') }}">核对设备同步</a>{% else %}如有积压，请联系管理员。{% endif %}</li>
+    <li><b>生成录用</b>选择期刊和合作代理，生成测试图后确认已同步。</li>
+    <li><b>核对记录</b>在<a href="{{ url_for('web.records') }}">录用记录</a>中核对工作日期、所属期刊、期刊时间和图片。</li>
+    <li><b>检查备份</b>{% if me.is_admin %}确认<a href="{{ url_for('web.data_health', _anchor='system-status') }}">数据库备份状态</a>，另行备份成品图片。{% else %}请联系管理员确认数据库备份和成品图片。{% endif %}</li>
+  </ol>
+</section>

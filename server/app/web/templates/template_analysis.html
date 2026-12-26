@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% from "report_macros.html" import trend %}
+{% set active = 'templates' %}
+{% block title %}期刊分析{% endblock %}
+{% macro records(t, n) %}
+{% if n %}<a href="{{ url_for('web.records',start=start,end=end,journal_name=t or none,missing_template=1 if not t else none,status='success') }}">{{ n }}</a>{% else %}0{% endif %}
+{% endmacro %}
+{% block content %}
+<div class="directory tpl-analysis">
+  <header class="page-head">
+    <div><h1>{{ name or '期刊分析' }}</h1>
+    <div class="sub">{{ start }} 至 {{ end }}{% if end==today %} · 今日进行中{% endif %} · 仅统计成功投稿{% if state.baseline!='none' %} · 对照期 {{ first }} 至 {{ last }}{% if end==today %}（含全天）{% endif %}{% endif %}</div></div>
+    {% if name %}<a class="btn ghost" href="{{ url_for('templates.index',view=view,q=q,**state) }}">返回期刊列表</a>{% endif %}
+  </header>
+  <nav class="quick-ranges">{% for key,label in presets.items() if key!='custom' %}<a class="chip {{ 'active' if state.range==key }}" href="{{ url_for('templates.index',range=key,name=name or none,view=view,q=q) }}">{{ label }}</a>{% endfor %}</nav>
+  <form class="report-date">
+    {% if state.baseline!='auto' %}<input type="hidden" name="baseline" value="{{ state.baseline }}">{% if state.baseline=='custom' %}<input type="hidden" name="prior" value="{{ first }}"><input type="hidden" name="until" value="{{ last }}">{% endif %}{% endif %}
+    <input type="hidden" name="range" value="custom"><input type="hidden" name="view" value="{{ view }}">
+    <input type="date" name="start" aria-label="开始日期" max="{{ today }}" value="{{ start }}" required> 至
+    <input type="date" name="end" aria-label="结束日期" max="{{ today }}" value="{{ end }}" required>
+    {% if name %}<input type="hidden" name="name" value="{{ name }}">{% else %}<input type="search" name="q" value="{{ q }}" placeholder="搜索期刊" aria-label="搜索期刊">{% endif %}
+    <button class="btn sm">查询</button>
+  </form>
+  {% if not name %}<nav class="quick-ranges">{% for key,label in choices.items() %}<a class="chip {{ 'active' if view==key }}" href="{{ url_for('templates.index',view=key,q=q,**state) }}">{{ label }}</a>{% endfor %}</nav>{% endif %}
+  <section class="card">
+    <h2>{{ '期刊明细' if name else choices[view] }} <span class="card-meta">{{ count }} 项 · 按所属期刊汇总</span></h2>
+    {% if not entries %}<div class="empty">暂无匹配的期刊记录</div>
+    {% else %}
+      <div class="scroll-hint" aria-hidden="true"><span class="hint-touch">← 左右滑动查看全部列</span><span class="hint-desktop">← 横向滚动查看完整统计</span></div>
+      <div class="table-wrap heat"><table><thead><tr><th>所属期刊</th><th>投稿总量</th>{% if state.baseline!='none' %}<th>上期投稿</th><th>增减</th>{% endif %}<th>合作代理</th><th>平均 / P95（秒）</th><th>最近投稿</th></tr></thead>
+      <tbody>{% for r in entries %}<tr>
+        <td>{% if name or not r.name %}{{ r.name or '未填期刊' }}{% else %}<a href="{{ url_for('templates.index', name=r.name,view=view,q=q,**state) }}">{{ r.name }}</a>{% endif %}</td>
+        <td>{{ records(r.name,r.total) }}</td>{% if state.baseline!='none' %}<td>{{ r.prev }}</td><td>{{ '%+d'|format(r.delta) }}</td>{% endif %}<td>{{ r.partners }}</td>
+        <td>{{ '%.1f / %.1f'|format(r.avg,r.p95) if r.samples else '—' }}<small>（{{ r.samples }} 条）</small></td><td>{{ r.last }}{% if r.gap>=30 %} · 已 {{ r.gap }} 天{% endif %}</td>
+      </tr>{% endfor %}</tbody></table></div>
+    {% endif %}
+    {% if pages>1 %}<nav class="quick-ranges">
+      {% if page>1 %}<a href="{{ url_for('templates.index',page=page-1,q=q,view=view,**state) }}">上一页</a>{% endif %} {{ page }} / {{ pages }}
+      {% if page<pages %}<a href="{{ url_for('templates.index',page=page+1,q=q,view=view,**state) }}">下一页</a>{% endif %}
+    </nav>{% endif %}
+  </section>
+  {% if name %}
+    <section class="card">
+      <h2>期刊时间统计 <span class="card-meta">按投稿时的期刊时间分别统计</span></h2>
+      <div class="table-wrap heat"><table>
+        <thead><tr><th>期刊时间</th><th>投稿数</th><th>合作代理</th></tr></thead>
+        <tbody>{% for time, count, people in analysis.templates %}<tr>
+          <td><a href="{{ url_for('web.records', start=start, end=end, journal_name=name or none, journal_time=time or none, missing_template=1 if not name else none, status='success') }}">{{ time or '未填写时间' }}</a></td>
+          <td>{{ count }}</td><td>{{ people }}</td>
+        </tr>{% else %}<tr><td colspan="3">本期暂无成功投稿</td></tr>{% endfor %}</tbody>
+      </table></div>
+      <h2>按日期查看 <span class="card-meta">每个投稿日使用各期刊时间的数量</span></h2>
+      <div class="table-wrap"><table>
+        <thead><tr><th>日期</th><th>期刊时间</th><th>投稿数</th></tr></thead>
+        <tbody>{% for day, time, count in analysis.dates %}<tr><td>{{ day }}</td><td>{{ time or '未填写时间' }}</td><td>{{ count }}</td></tr>
+        {% else %}<tr><td colspan="3">暂无记录</td></tr>{% endfor %}</tbody>
+      </table></div>
+      <h2>按合作代理查看 <span class="card-meta">每个代理使用各期刊时间的数量</span></h2>
+      <div class="table-wrap"><table>
+        <thead><tr><th>合作代理</th><th>期刊时间</th><th>投稿数</th></tr></thead>
+        <tbody>{% for partner, time, count in analysis.partner_rows %}<tr><td>{{ partner or '未填合作代理' }}</td><td>{{ time or '未填写时间' }}</td><td>{{ count }}</td></tr>
+        {% else %}<tr><td colspan="3">暂无记录</td></tr>{% endfor %}</tbody>
+      </table></div>
+      <details class="reliability"><summary>生成质量与模板版本</summary>
+        <h2>生成稳定性</h2>
+        <p>覆盖 {{ analysis.attempts.covered }} 条 · 首次成功 {{ analysis.attempts.first_success }} 条
+          {% if analysis.attempts.first_rate is not none %}（{{ analysis.attempts.first_rate }}%）{% endif %}
+          · 重试回填 {{ analysis.attempts.recovered }} 条</p>
+        <h2>本期 PSD 模板版本 <span class="card-meta">按文件内容区分</span></h2>
+        {% for version, row in analysis.attempts.versions.items() %}
+        <div class="mix-line"><b>{{ '未知版本' if version == '未知' else '版本 ' ~ loop.index }}</b>
+          <code>{{ version[:12] }}</code><span>{{ row.attempts }} 个 · 失败 {{ row.failed }} 个</span></div>
+        {% else %}<div class="empty tight">暂无版本记录</div>{% endfor %}
+      </details>
+    </section>
+  {% endif %}
+</div>
+{% endblock %}

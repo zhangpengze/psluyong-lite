@@ -1,0 +1,14 @@
+{% from "report_macros.html" import trend as month_trend %}
+<h2>近 12 个月投稿量 <span class="card-meta">截至 {{ end }}</span></h2>
+{{ month_trend(analysis.months, true, name) }}
+<div class="partner-windows">
+  {% for days, count, prev in analysis.windows %}
+  <div>近 {{ days }} 天记录 <b>{{ count }} 条</b>{% if comparing %}<small>前 {{ days }} 天 {{ prev }} 条 · {{ '%+d'|format(count-prev) }}</small>{% endif %}</div>
+  {% endfor %}
+</div>
+<h2>本期期刊明细</h2>
+{% for template, count, _ in analysis.templates %}
+<a class="mix-line" href="{{ url_for('web.records', start=start, end=end, partner=name, status='success', journal_name=template or none, missing_template=1 if not template else none) }}"><span>{{ template or '未填期刊' }}</span><b>{{ count }} 个</b></a>
+{% else %}<div class="empty tight">本期无记录</div>{% endfor %}
+{% if analysis.events %}<details><summary>最近跟进操作 · 最多 10 个</summary>
+{% for event in analysis.events %}<div class="mix-line">{{ event.at|localtime('%Y-%m-%d %H:%M') }} · {{ event.detail }}</div>{% endfor %}</details>{% endif %}

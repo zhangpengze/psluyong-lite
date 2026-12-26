@@ -33,7 +33,8 @@ class _Resp:
 @pytest.fixture()
 def api() -> ApiClient:
     # 尾斜杠必须被吃掉，否则拼出 http://x//api/v1/... 反而 404
-    return ApiClient("http://127.0.0.1:8080/", "test-key")
+    # 回环地址现在被 health() 判为"未配置"直接短路，这里用局域网地址测传输层
+    return ApiClient("http://192.168.1.10:8080/", "test-key")
 
 
 def _stub_request(monkeypatch, exc=None, resp: _Resp | None = None):
@@ -80,7 +81,7 @@ def test_default_timeout_is_passed_to_requests(api, monkeypatch):
 
     assert calls[0]["timeout"] == DEFAULT_TIMEOUT
     assert calls[0]["headers"] == {"X-API-Key": "test-key"}
-    assert calls[0]["url"] == "http://127.0.0.1:8080/health"
+    assert calls[0]["url"] == "http://192.168.1.10:8080/health"
 
 
 # ---------- 响应层错误翻译 ----------
@@ -143,6 +144,26 @@ def test_success_returns_full_payload(api, monkeypatch):
 
 # ---------- 记录提交 ----------
 
+
+@pytest.mark.parametrize("record", [{}, None, {"id": 0}, {"id": True}])
+def test_submission_requires_positive_record_id(api, monkeypatch, record):
+    _stub_request(monkeypatch, resp=_Resp(payload={"ok": True, "data": record}))
+    with pytest.raises(ServerError, match="记录编号"):
+        api.submit_record({}, None)
+
+
+def test_business_day_expires_and_health_rejects_http_error(api, monkeypatch):
+    monkeypatch.setattr(api_mod, "_SERVER_TODAY_CACHE", {})
+    responses = iter([
+        _Resp(payload={"today": "2026-12-31", "date_ttl": 0}, content=b"{}"),
+        _Resp(payload={"today": "2027-01-01", "date_ttl": 60}, content=b"{}"),
+        _Resp(status_code=503, payload={"ok": False}, content=b"{}"),
+    ])
+    monkeypatch.setattr(api_mod.net, "get", lambda *args, **kwargs: next(responses))
+    assert api.business_today().isoformat() == "2026-12-31"
+    assert api.business_today().isoformat() == "2027-01-01"
+    assert not api.health()
+
 def test_submit_record_sends_all_fields_as_strings(api, monkeypatch):
     """服务端只收字符串：None 必须变 ""，数字必须变文本，否则表单解析炸"""
     calls = _stub_request(monkeypatch, resp=_Resp(payload={"ok": True, "data": {"id": 11}}))
@@ -177,14 +198,12 @@ def test_submit_record_opens_and_closes_image_handle(api, monkeypatch, tmp_path)
     assert handle.closed, "请求结束后文件句柄必须关闭"
 
 
-def test_submit_record_missing_image_sends_no_file(api, monkeypatch, tmp_path):
-    """图还没落盘就提交：不带文件而不是带着一个打不开的路径"""
-    calls = _stub_request(monkeypatch, resp=_Resp(payload={"ok": True, "data": {}}))
+def test_missing_image_blocks_request(api, monkeypatch, tmp_path):
+    calls = _stub_request(monkeypatch, resp=_Resp(payload={"ok": True, "data": {"id": 17}}))
 
-    result = api.submit_record({"author": "李四"}, image_path=tmp_path / "不存在.png")
-
-    assert result == {}
-    assert calls[0]["files"] is None
+    with pytest.raises(ServerError, match="图片缺失"):
+        api.submit_record({"author": "李四"}, image_path=tmp_path / "不存在.png")
+    assert not calls
 
 
 def test_submit_record_failure_still_closes_handle(api, monkeypatch, tmp_path):
@@ -243,6 +262,14 @@ def test_list_records_builds_full_date_window(api, monkeypatch):
     assert result == {"items": [{"id": 1}], "total": 42, "page": 1, "pages": 1, "size": 30}
 
 
+def test_history_search_preserves_employee_and_page(api, monkeypatch):
+    calls = _stub_request(monkeypatch, resp=_Resp(payload={"ok": True}))
+    api.list_records("张三", keyword="50% & 标题", status="success", page=2)
+    assert calls[0]["params"] == {
+        "employee": "张三", "q": "50% & 标题", "status": "success", "page": 2, "size": 60,
+    }
+
+
 def test_list_records_omits_blank_filters(api, monkeypatch):
     """空员工/空日期不能变成 employee= 传过去，否则服务端过滤条件错"""
     calls = _stub_request(monkeypatch, resp=_Resp(payload={"ok": True}))
@@ -265,7 +292,7 @@ def test_fetch_image_sends_api_key_and_thumb_flag(api, monkeypatch):
     monkeypatch.setattr(api_mod.requests, "get", fake_get)
 
     assert api.fetch_image(123, thumb=True) == b"JPEGDATA"
-    assert seen["url"] == "http://127.0.0.1:8080/api/v1/records/123/image"
+    assert seen["url"] == "http://192.168.1.10:8080/api/v1/records/123/image"
     assert seen["headers"] == {"X-API-Key": "test-key"}
     assert seen["params"] == {"thumb": "1"}
     assert seen["timeout"] == DEFAULT_TIMEOUT
@@ -317,7 +344,7 @@ def test_record_upload_bypasses_system_proxy(api, monkeypatch, tmp_path):
     """上报记录这条最不能出事：公司电脑上配了 HTTP_PROXY 时，
     请求若被送去代理，代理回 502，这条成品就永远传不上去——
     而运维在自己机器上（没配代理）复现不出来。"""
-    calls = _stub_request(monkeypatch, resp=_Resp(payload={"ok": True, "data": {}}))
+    calls = _stub_request(monkeypatch, resp=_Resp(payload={"ok": True, "data": {"id": 18}}))
     api.submit_record({"author": "李四"}, None)
     assert calls[0]["proxies"] == {"http": None, "https": None}
 
@@ -357,6 +384,17 @@ def test_business_today_prefers_server(api, monkeypatch):
         lambda url, timeout, **kw: _Resp(payload={"today": "2026-01-02"}, content=b"{}"),
     )
     assert api.business_today().isoformat() == "2026-01-02"
+
+
+def test_short_business_date_probe_uses_cache(api, monkeypatch):
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(api_mod, "_SERVER_TODAY_CACHE", {})
+    probe = Mock(return_value=_Resp(payload={"today": "2026-01-02", "date_ttl": 60}, content=b"{}"))
+    monkeypatch.setattr(api_mod.net, "get", probe)
+    assert api.business_today(timeout=0.5).isoformat() == "2026-01-02"
+    assert api.business_today() == api.business_today(timeout=0.5)
+    probe.assert_called_once_with(f"{api.base_url}/health", timeout=0.5)
 
 
 def test_business_today_falls_back_to_local_when_offline(api, monkeypatch):

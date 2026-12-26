@@ -18,6 +18,19 @@ def test_login_form_includes_csrf_field(client):
     assert 'value="' in html
 
 
+def test_login_page_mounts_qyin_glass_without_changing_form_contract(client):
+    html = client.get("/login").get_data(as_text=True)
+    assert 'href="/static/qyin-glass/glass.css?v=' in html
+    assert 'src="/static/qyin-glass/core.js?v=' in html
+    assert 'src="/static/qyin-glass/surface.js?v=' in html
+    assert 'src="/static/qyin-glass/button.js?v=' in html
+    assert 'src="/static/login-glass.js?v=' in html
+    assert html.count("data-login-input-surface") == 2
+    assert '<span data-qg-glyph>登录</span>' in html
+    assert 'id="login-submit"' in html
+    assert 'name="_csrf"' in html
+
+
 def test_login_post_without_csrf_rejected(client):
     """跨站表单能替受害者提交凭据，但拿不到 session 里的 token"""
     resp = client.post("/login", data={"username": "admin", "password": "admin-pass-123"})

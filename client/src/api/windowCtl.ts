@@ -11,7 +11,6 @@ type TauriGlobal = {
   event: {
     listen: (ev: string, cb: (e: { payload?: unknown }) => void) => Promise<() => void>
   }
-  window?: { close: () => Promise<void> }
 }
 
 function tg(): TauriGlobal | null {
@@ -49,17 +48,26 @@ export async function openWindow(kind: 'history' | 'settings', x = -1, y = -1): 
   await tg()?.core.invoke('open_aux_window', { kind, x, y })
 }
 
+/** 在操作系统屏幕中央显示独立的生成结果提示窗。 */
+export async function showSuccessNotice(name: string, kind: 'saved' | 'synced' | 'queued' | 'duplicate' | 'dead' | 'unsynced', durationMs = 3800, position = 'center'): Promise<void> {
+  if (!hasTauri()) return
+  await tg()!.core.invoke('show_success_notice', { name, kind, light: document.documentElement.dataset.theme === 'light', durationMs, position })
+}
+
 /**
  * 系统「选择文件夹」对话框；取消或浏览器预览返回 null。
  * initial 是输入框里已有的路径，作为对话框的起始目录。
  */
 export async function pickFolder(title: string, initial: string): Promise<string | null> {
   if (!hasTauri()) return null
-  try {
-    return (await tg()!.core.invoke('pick_folder', { title, initial })) as string | null
-  } catch {
-    return null
-  }
+  // 取消由系统返回 null；invoke 失败必须抛给调用方，不能再吞成“用户取消”。
+  return (await tg()!.core.invoke('pick_folder', { title, initial })) as string | null
+}
+
+export async function pickPhotoshop(): Promise<string | null> {
+  if (!hasTauri()) return null
+  // 与 pickFolder 一致：取消由系统返回 null；invoke 失败必须抛给调用方。
+  return (await tg()!.core.invoke('pick_photoshop')) as string | null
 }
 
 /**
@@ -117,9 +125,15 @@ export async function setGenerating(busy: boolean): Promise<void> {
   await tg()?.core.invoke('set_generating', { busy })
 }
 
-/** 设置窗有未保存改动时点了关闭：Rust 拦下了，这里弹确认 */
-export function listenCloseWhileSettingsDirty(cb: () => void): void {
-  tg()?.event.listen('close-requested-while-settings-dirty', () => cb())
+/**
+ * 设置窗有未保存改动时点了关闭：Rust 拦下了，这里弹确认。
+ * `exitAfterClose` 表示这次不是只关设置窗，而是主窗/托盘正在退出。
+ */
+export function listenCloseWhileSettingsDirty(cb: (exitAfterClose: boolean) => void): void {
+  tg()?.event.listen('close-requested-while-settings-dirty', (event) => {
+    const payload = event.payload as { exitAfterClose?: boolean } | undefined
+    cb(payload?.exitAfterClose === true)
+  })
 }
 
 /** 把「设置窗是否有未保存改动」告诉 Rust 外壳，关窗时由它决定是否拦截 */
@@ -129,7 +143,16 @@ export async function setSettingsDirty(dirty: boolean): Promise<void> {
 
 /** 关闭当前窗口（设置窗确认丢弃改动后调用；非 Tauri 环境 no-op） */
 export async function closeCurrentWindow(): Promise<void> {
-  await tg()?.window?.close()
+  await windowAction('close')
+}
+
+export type MainMode = 'standard' | 'compact' | 'float'
+export async function setMainMode(mode: MainMode) {
+  await tg()?.core.invoke('set_main_mode', { mode })
+}
+
+export async function windowAction(action: 'drag' | 'minimize' | 'close' | 'reveal') {
+  await tg()?.core.invoke('window_action', { action })
 }
 
 /** 解除拦截并真正退出（员工确认「生成中也要退出」后调用） */
@@ -138,8 +161,8 @@ export async function forceQuit(): Promise<void> {
 }
 
 /** 跨窗口事件：record-added / config-changed 等 */
-export function listenAppEvent(name: string, cb: (payload: unknown) => void): void {
-  tg()?.event.listen(name, (e) => cb(e.payload))
+export function listenAppEvent(name: string, cb: (payload: unknown) => void) {
+  return tg()?.event.listen(name, (e) => cb(e.payload))
 }
 
 /** 主窗被拖动（含原生标题栏拖动）：防抖稳定后判自动贴边 */

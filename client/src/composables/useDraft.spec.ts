@@ -68,6 +68,21 @@ describe('useDraft', () => {
     expect(localStorage.getItem(KEY)).toBeNull()
   })
 
+  it('半秒内关闭也保存，提交清空后旧定时器不会复活草稿', async () => {
+    const store: { draft?: ReturnType<typeof useDraft<Draft>> } = {}
+    const wrapper = mountForm(store)
+    await wrapper.find('input.a').setValue('张三')
+    window.dispatchEvent(new Event('pagehide'))
+    expect(store.draft!.load()?.author).toBe('张三')
+    await wrapper.find('input.t').setValue('已完成')
+    store.draft!.clear()
+    vi.advanceTimersByTime(600)
+    expect(store.draft!.load()).toBeNull()
+    await wrapper.find('input.t').setValue('新文章')
+    wrapper.unmount()
+    expect(store.draft!.load()?.title).toBe('新文章')
+  })
+
   it('组件卸载后不再写盘（不会在别的页面继续改草稿）', async () => {
     const wrapper = mountForm()
     wrapper.unmount()

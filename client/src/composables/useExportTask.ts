@@ -1,7 +1,7 @@
 /**
  * 生成任务生命周期（composable）
  *
- * 一次「生成录用图」从提交 → 轮询 worker → 取消 → 结果落定的全过程都在这里：
+ * 一次「生成录用」从提交 → 轮询 worker → 取消 → 结果落定的全过程都在这里：
  * 计时、心跳、90 秒后的取消入口、结果态。表单字段本身留在 RecordForm，
  * 这里只通过 options 读写它们——任务编排与表单录入是两件事。
  *
@@ -10,8 +10,10 @@
  * 员工才有自救手段——之前没有这个入口，唯一出路是关掉整个软件。
  */
 
-import { computed, onUnmounted, ref, type Ref } from 'vue'
-import { api, type ClientConfig, type ExportOk, type ExportResult } from '../api/sidecar'
+import { computed, onMounted, onUnmounted, ref, watch, type Ref } from 'vue'
+import { api, type ClientConfig, type ExportOk, type ExportResult, type TemplateItem } from '../api/sidecar'
+import { errorToastText } from '../utils/errorText'
+import { useExportPolling } from './useExportPolling'
 import { useConfirm } from './useConfirm'
 import { useToast } from './useToast'
 
@@ -20,6 +22,7 @@ const CANCEL_AFTER_S = 90
 interface ExportTaskOptions {
   /** 表单字段（由 RecordForm 持有）：任务读它们拼请求，成功后按配置清空 */
   templateId: Ref<string>
+  templates: () => TemplateItem[]
   author: Ref<string>
   title: Ref<string>
   partner: Ref<string>
@@ -28,7 +31,7 @@ interface ExportTaskOptions {
   /** 提交前的最后一道闸：表单没填全时直接不发请求 */
   canStart: () => boolean
   /** 成功瞬间：通知父组件（emit exported）并清草稿 */
-  onExported: () => void
+  onExported: (result: ExportResult, snapshot?: ExportResult['snapshot']) => void
   /** 成功落定：结果条滚进可视区（表单已清空，员工一眼看到成品） */
   scrollResult: () => void
   /** busy 解除后聚焦作者框（连续录入）；禁用中的 input 接收不了焦点，必须等解除 */
@@ -41,95 +44,153 @@ export function useExportTask(opts: ExportTaskOptions) {
 
   const busy = ref(false)
   const result = ref<ExportResult | null>(null)
+  const recovering = ref(false)
+  const current = computed(() => ({
+    template_id: opts.templateId.value, author: opts.author.value.trim(),
+    title: opts.title.value.trim(), partner_name: opts.partner.value.trim(),
+    journal_name: opts.templates().find(t => t.id === opts.templateId.value)?.journal ?? '',
+  }))
+  const submitted = ref<ExportResult['snapshot']>()
+  const previous = computed(() => {
+    const source = result.value?.snapshot ?? submitted.value
+    const draft = current.value
+    return !!source && (source.author !== draft.author || source.title !== draft.title ||
+      source.template_id !== draft.template_id || source.partner_name !== draft.partner_name ||
+      (source.journal_name ?? '') !== draft.journal_name)
+  })
+  const needsCheck = computed(() => {
+    const r = result.value
+    if (previous.value || !r) return false
+    return r.ok || !!(r.uncertain || (r.unsettled && r.image_path))
+  })
   const elapsed = ref(0)
   const heartbeatStale = ref(false)
   const taskId = ref('')
   const cancelling = ref(false)
   let timer: number | undefined
-  let pollTimer: number | undefined
+  let disposed = false
+  let checking = false
+  let confirmingSubmit = false
 
-  const cancelVisible = computed(() => busy.value && elapsed.value >= CANCEL_AFTER_S)
+  async function refreshDelivery() {
+    const old = result.value
+    const oldSyncing = !!(old?.ok && old.syncing)
+    const id = taskId.value
+    if (!id || !old || busy.value || checking || disposed) return
+    if (!(old.ok ? old.queued || old.dead_lettered || oldSyncing : old.unsettled || old.dead_lettered)) return
+    checking = true
+    try {
+      const next = await api.exportStatus(id)
+      if (disposed || old !== result.value || !next.finished || next.task_id !== id) return
+      if (next.ok && (!old.ok || oldSyncing || next.uploaded || (!next.queued && old.queued) || (old.dead_lettered && !next.dead_lettered))) {
+        result.value = next
+        trackTask(pendingKey(), id, next)
+        if (next.uploaded) toast('本次记录和图片已同步', 'success')
+        else if (oldSyncing && next.queued) toast('图片已保存，服务器暂时无法接收，已加入补传队列', 'warning')
+        else if (oldSyncing && next.dead_lettered) toast('图片已保存，但服务器拒绝接收，请查看详情处理', 'error')
+      } else if (!next.ok && next.dead_lettered && !old.dead_lettered) result.value = next
+    } catch { /* 保留最后一次可确认的结果 */ }
+    finally { checking = false }
+  }
+  watch(result, (r, _, cleanup) => {
+    const syncing = !!(r?.ok && r.syncing)
+    if (!r || !(r.ok ? r.queued || r.dead_lettered || syncing : r.unsettled || r.dead_lettered)) return
+    const interval = window.setInterval(refreshDelivery, syncing ? 2_000 : 15_000)
+    cleanup(() => window.clearInterval(interval))
+  })
+
+  function pendingKey() {
+    const cfg = opts.config()
+    return cfg?.employee_name && cfg.server_url
+      ? 'psluyong-lite.pending-task:' + JSON.stringify([cfg.server_url, cfg.employee_name])
+      : ''
+  }
+
+  function trackTask(key: string, id: string, final?: ExportResult) {
+    if (!key) return
+    try {
+      if (!final) localStorage.setItem(key, id)
+      else if ((final.ok || !final.unsettled) && localStorage.getItem(key) === id) {
+        localStorage.removeItem(key)
+      }
+    } catch { /* 存储不可用不影响当前生成 */ }
+  }
+
+  const cancelVisible = computed(() => busy.value && !!taskId.value && !result.value && elapsed.value >= CANCEL_AFTER_S)
   const canCancel = computed(() => cancelVisible.value && !cancelling.value)
 
-  /** 生成阶段文案：worker 只上报 running，阶段按耗时估算，给员工一个"在动"的感知 */
-  function phaseText(s: number): string {
-    if (s < 3) return '正在连接 Photoshop…'
-    if (s < 8) return '正在打开模板…'
-    if (s < 16) return '正在替换文字…'
-    return '正在导出图片…'
-  }
-
-  /** 估算进度：基准 18 秒到 92%，完成后直接 100%，绝不假报 100% */
-  const progressPct = computed(() => Math.min(92, Math.round((elapsed.value / 18) * 100)))
-
+  const { phase, phaseText, progressPct, poll, stopPolling } = useExportPolling(recovering, heartbeatStale, () => disposed)
   function stopTimers() {
     if (timer) window.clearInterval(timer)
-    if (pollTimer) window.clearTimeout(pollTimer)
+    stopPolling()
   }
 
-  /** 轮询连续失败多久才定性：sidecar 抖一下/被监督线程拉起的那一两秒，任务多半还在跑 */
-  const POLL_TOLERATE_MS = 10_000
-
-  function poll(id: string): Promise<ExportResult> {
-    return new Promise((resolve, reject) => {
-      let failSince = 0
-      const tick = async () => {
-        try {
-          const s = await api.exportStatus(id)
-          if (s.finished) {
-            resolve(s)
-          } else {
-            // 心跳恢复后提示要能消失，不能 once-true 永远挂着
-            heartbeatStale.value = 'heartbeat_stale' in s ? !!s.heartbeat_stale : false
-            pollTimer = window.setTimeout(tick, 1500)
-          }
-        } catch (e) {
-          // 单次失败不下结论：这一刻判"生成失败"，图可能已经导出来了，
-          // 员工重点一次会撞 409（当天重复提交），还白跑一轮 PS。
-          if (!failSince) failSince = Date.now()
-          if (Date.now() - failSince < POLL_TOLERATE_MS) {
-            pollTimer = window.setTimeout(tick, 1500)
-            return
-          }
-          reject(
-            new Error(
-              '无法确认这次生成的结果（本地服务没有响应）。请先到输出目录看一眼有没有这张图，再决定是否重新生成',
-            ),
-          )
-        }
-      }
-      tick()
-    })
-  }
-
-  /**
-   * 记住这次的组合（模板/伙伴/作者），下次打开自动带出。
-   *
-   * 这一步是**顺手**的便利，不是生成的组成部分，所以它失败绝不能影响结论：
-   * 图已经落在输出目录里、记录也已经上报了。原来这一句和成功分支在同一个
-   * try 里，`saveConfig` 一抛（磁盘满 / 文件被占用 / 配置被别处改坏）就落进
-   * catch，把 `result` 改成失败——员工看到"生成失败"必然再点一次，撞上 409
-   * （当天重复提交），白跑一轮 Photoshop，还多一条 failed 污染失败率。
-   *
-   * 也不给 toast：告诉员工"上次用的作者没记住"除了让他焦虑没有任何用，
-   * 控制台留一行就够开发看。
-   */
   async function rememberThisCombo() {
     try {
       await api.saveConfig({
         last_template_id: opts.templateId.value,
         last_partner: opts.partner.value,
-        last_author: opts.author.value.trim(),
       })
     } catch (e) {
-      console.warn('记住上次用的模板/作者失败（不影响本次生成）', e)
+      console.warn('记住上次选择的期刊和合作代理失败（不影响本次生成）', e)
     }
   }
 
+  // 重启后只查询原任务，不用当前草稿覆盖上次组合，也不清空新输入。
+  onMounted(async () => {
+    const key = pendingKey()
+    if (!key) return
+    let id: string | null
+    try { id = localStorage.getItem(key) } catch { return }
+    if (!id || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(id)) return
+    busy.value = recovering.value = true
+    submitted.value = current.value
+    taskId.value = id
+    timer = window.setInterval(() => (elapsed.value += 1), 1000)
+    try {
+      const previous = await poll(id)
+      result.value = previous
+      trackTask(key, id, previous)
+      if (previous.ok) {
+        toast('已找回上次生成的成品，请核对后再操作', 'warning')
+      }
+    } catch (e) {
+      result.value = { ok: false, uncertain: true, error: e instanceof Error ? e.message : '无法确认生成结果' }
+      trackTask(key, id, result.value)
+    } finally {
+      stopTimers()
+      busy.value = false
+      await opts.scrollResult()
+      recovering.value = false
+    }
+  })
+
   async function submit() {
-    if (!opts.canStart()) return
+    if (busy.value || confirmingSubmit || !opts.canStart()) return
+    if (needsCheck.value) {
+      const generated = result.value && !result.value.ok && result.value.unsettled
+      let confirmed = false
+      confirmingSubmit = true
+      try {
+        confirmed = await confirm({
+          title: generated || result.value?.ok ? '已有成品，仍要重新生成？' : '已核对成品保存目录？',
+          message: result.value?.ok ? '上次生成已完成。请先核对成品，避免重复生成同一篇稿件。'
+            : generated ? '图片已生成，记录待保存。重新生成不能修复记录，请先核对本机成品。'
+            : '上一次可能已经出图。确认没有可用成品后再生成，以免重复。',
+          confirmText: '确认重新生成',
+          cancelText: '返回核对',
+        })
+      } finally {
+        confirmingSubmit = false
+      }
+      if (!confirmed || busy.value || !opts.canStart()) return
+    }
 
     busy.value = true
+    const owner = opts.config()?.employee_name
+    const server = opts.config()?.server_url
+    const key = pendingKey()
+    phase.value = ''
     result.value = null
     elapsed.value = 0
     heartbeatStale.value = false
@@ -138,42 +199,44 @@ export function useExportTask(opts: ExportTaskOptions) {
     timer = window.setInterval(() => (elapsed.value += 1), 1000)
 
     try {
-      const start = await api.exportImage({
-        template_id: opts.templateId.value,
-        author: opts.author.value.trim(),
-        title: opts.title.value.trim(),
-        partner_name: (opts.partner.value || '').trim(),
-      })
+      submitted.value = current.value
+      const start = await api.exportImage({ ...current.value, employee_name: owner, server_url: server,
+        output_dir: opts.config()?.output_dir })
       if (!start.ok) {
         // 409 busy：上一次还没结束，明确告诉员工现状
-        result.value = { ok: false, error: start.error }
+        result.value = { ok: false, error: start.error || '生成请求失败，请稍后重试' }
         return
       }
       taskId.value = start.task_id
+      trackTask(key, start.task_id)
+      if (disposed) return
 
       // 轮询 worker 子进程：setTimeout 链式调度，上一次没回来绝不叠加请求
       const finalRes = await poll(start.task_id)
+      trackTask(key, start.task_id, finalRes)
       result.value = finalRes
 
       if (finalRes.ok) {
-        opts.onExported()
-        await rememberThisCombo()
+        // 记住组合只是下一次录入的便利项，不能拖住已经完成的任务和清空表单。
+        if (opts.config()?.employee_name === owner && opts.config()?.server_url === server) void rememberThisCombo()
         if (opts.config()?.auto_clear) {
           opts.author.value = ''
           opts.title.value = ''
         }
+        // snapshot 在 auto_clear 清空输入前保留，给屏幕中央提示窗显示作者姓名。
+        opts.onExported(finalRes, submitted.value)
         // 如实反映上传结局：不能把"进了死信/没入队"也说成"联网后自动补传"——
         // 那两种一条都不会补，员工以为数据安全，其实丢了。sidecar 已经把这些
         // 说清楚（uploaded/queued/dead_lettered/duplicate/upload_message），照抄即可。
         const ok = finalRes as ExportOk
-        const synced = ok.uploaded || ok.duplicate
-        const msg = synced
-          ? ok.duplicate && !ok.uploaded
-            ? '生成成功（服务器已有这条记录，已按已上传处理）'
-            : '生成成功，已同步到服务器'
+        const synced = ok.uploaded
+        const msg = ok.duplicate && !synced
+          ? '服务器已有这条记录，本次未替换服务器图片，请核对本机成品'
+          : synced
+            ? '生成成功，已同步到服务器'
           : ok.dead_lettered
             ? ok.upload_message ||
-              '生成成功，但成品图过大被服务器拒绝，已放入死信留档，不会再自动补传；请降低画质或尺寸后重做'
+              '已生成，上传失败，已在本地留档。请查看详情处理。'
             : ok.queued
               ? ok.upload_message || '生成成功，已存本地（联网后自动补传）'
               : // 既没同步、也没入队（如超限未入队）：如实说明，绝不谎称会自动补传
@@ -185,7 +248,7 @@ export function useExportTask(opts: ExportTaskOptions) {
         toast('已取消生成', 'warning')
       }
     } catch (e) {
-      result.value = { ok: false, error: e instanceof Error ? e.message : '生成失败' }
+      result.value = { ok: false, uncertain: true, error: e instanceof Error ? e.message : '无法确认生成结果' }
     } finally {
       stopTimers()
       busy.value = false
@@ -196,24 +259,24 @@ export function useExportTask(opts: ExportTaskOptions) {
   /** 取消生成：只有等过 CANCEL_AFTER_S 才给这个入口，避免误触 */
   async function cancel() {
     if (!canCancel.value || !taskId.value) return
-    const ok = await confirm({
-      title: '取消这次生成',
-      message:
-        '这次生成会被中断，已经跑掉的时间不会回来。Photoshop 里可能留下这个模板的未保存文档，重试前记得手动关掉。',
-      danger: true,
-      confirmText: '取消生成',
-      cancelText: '继续等待',
-    })
-    if (!ok) return
-
+    const id = taskId.value
     cancelling.value = true
     try {
-      const res = await api.cancelExport(taskId.value)
+      const ok = await confirm({
+        title: '取消这次生成',
+        message:
+          '这次生成会被中断，已经跑掉的时间不会回来。Photoshop 里可能留下这个模板的未保存文档，重试前记得手动关掉。',
+        danger: true,
+        confirmText: '取消生成',
+        cancelText: '继续等待',
+      })
+      if (!ok || !cancelVisible.value || taskId.value !== id) return
+      const res = await api.cancelExport(id)
       // 成功时不用提示：轮询马上会拿到 cancelled 终态，那里统一提示一次，
       // 两个地方都弹会看到两条 toast
-      if (!res.ok) toast(res.error || '取消失败，请稍后再试', 'error')
+      if (!res.ok) toast(errorToastText(res.error || '取消请求没有送达，请稍后再试'), 'error')
     } catch (e) {
-      toast(e instanceof Error ? e.message : '取消失败', 'error')
+      toast(errorToastText(e instanceof Error ? e.message : '取消请求没有送达，请稍后再试'), 'error')
     } finally {
       cancelling.value = false
     }
@@ -224,10 +287,17 @@ export function useExportTask(opts: ExportTaskOptions) {
     result.value = null
   }
 
-  onUnmounted(stopTimers)
+  onUnmounted(() => {
+    disposed = true
+    stopTimers()
+  })
 
   return {
     busy,
+    recovering,
+    needsCheck,
+    previous,
+    refreshDelivery,
     result,
     elapsed,
     heartbeatStale,

@@ -25,7 +25,7 @@ from pathlib import Path
 
 from . import parent_watch, task_paths
 from .timeout import HARD_TIMEOUT_S, crash_final, should_abort, timeout_final  # noqa: F401
-from .worker import read_json, write_json_atomic
+from .worker import read_json, write_json_atomic, write_terminal_if_absent
 
 logger = logging.getLogger(__name__)
 
@@ -41,10 +41,13 @@ def _map_final(final: dict) -> dict:
         "state": final.get("state", "error"),
         "finished": True,
         "success": final.get("success", False),
+        "generated_at": final.get("generated_at", ""),
+        "template_version": final.get("template_version", ""),
         "image_path": final.get("image_path", ""),
         "message": final.get("message", ""),
         "warnings": final.get("warnings", []),
         "duration_ms": final.get("duration_ms", 0),
+        "error_code": final.get("error_code", ""),
     }
 
 
@@ -58,6 +61,11 @@ class Executor:
         self._held = threading.Lock()
         self._tasks: dict[str, dict] = {}
         self._current_task_id: str | None = None
+        # 锁的当前持有者。释放必须认它：旧任务的收尾（reaper 巡查、迟到的
+        # 取消/超时）如果无条件 release，会把**新任务**正持有的锁放掉，
+        # 于是第三个任务也能启动，两个 worker 同时驱动 PS 的 COM。
+        self._lock_owner: str | None = None
+        self._state_lock = threading.Lock()
         self._reaper_started = False
 
     # ---- 对外 ----
@@ -67,30 +75,37 @@ class Executor:
             raise BusyError("上一次生成还没结束，请等它完成后再点")
         self._ensure_reaper()
 
+        task_id = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}"
+        with self._state_lock:
+            self._lock_owner = task_id
+            self._current_task_id = task_id
         try:
             from .config import app_data_dir
 
-            task_id = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}"
             task_dir = app_data_dir() / "executions" / task_id
             task_dir.mkdir(parents=True, exist_ok=True)
-            write_json_atomic(task_dir / "params.json", params)
+            # 启动对账据此判断所属 sidecar 是否仍存活，不能把另一个正常
+            # 实例刚启动的任务误判成孤儿；字段只供本机恢复，不参与上报。
+            write_json_atomic(
+                task_dir / "params.json", {**params, "_sidecar_pid": os.getpid()}
+            )
             # 立即初始化心跳文件：worker 的首次 touch 在第 2 秒，不预热的话
             # 前两秒 heartbeat.exists() 为 False，age 按 999s 算 → 客户端
             # 会误报「耗时比平时长」（真实踩坑：刚点生成就弹告警）
             (task_dir / "heartbeat").touch()
 
             popen = self._spawn_worker(task_dir)
-            self._tasks[task_id] = {
-                "popen": popen,
-                "dir": task_dir,
-                "started": time.monotonic(),
-            }
-            self._current_task_id = task_id
+            with self._state_lock:
+                self._tasks[task_id] = {
+                    "popen": popen,
+                    "dir": task_dir,
+                    "started": time.monotonic(),
+                }
             self._cleanup_old_dirs(task_dir.parent)
             logger.info("任务已启动 %s (pid=%s)", task_id, popen.pid)
             return task_id
         except Exception:
-            self._held.release()
+            self._release_lock(task_id)
             raise
 
     def status(self, task_id: str) -> dict:
@@ -125,19 +140,30 @@ class Executor:
             if should_abort(elapsed_s):
                 return self._abort_timeout(task_id, task)
             heartbeat = task_dir / "heartbeat"
-            age = time.monotonic() - heartbeat.stat().st_mtime if heartbeat.exists() else 999.0
+            try:
+                age = time.time() - heartbeat.stat().st_mtime
+            except OSError:
+                age = 999.0
             return {
                 "state": "running",
                 "finished": False,
                 "elapsed_s": int(elapsed_s),
                 "heartbeat_stale": age > HEARTBEAT_STALE_S,
+                "phase": (read_json(task_dir / "phase.json") or {}).get("phase"),
             }
 
         # 进程退了却没有终态文件：崩溃（最典型是 PS 访问违例带走 worker）
+        elapsed_ms = int((time.monotonic() - task["started"]) * 1000)
         self._release(task_id)
         logger.error("worker 异常退出 task=%s exit=%s，结果未知", task_id, code)
-        final = crash_final(code)
-        return {"state": "uncertain", "finished": True, **final}
+        fallback = crash_final(code, elapsed_ms)
+        try:
+            write_terminal_if_absent(task_dir / "status.json", fallback)
+        except (OSError, TimeoutError) as e:
+            # 写不进磁盘也要把本次结果交给调用方；后续查询则会按 unknown 处理。
+            logger.warning("崩溃终态写入失败 task=%s: %s", task_id, e)
+        final = read_json(task_dir / "status.json") or fallback
+        return _map_final(final)
 
     def running_task(self) -> str | None:
         """当前占用的任务 id（给 /status 展示"生成中"状态）"""
@@ -164,7 +190,7 @@ class Executor:
 
         task_dir: Path = task["dir"]
         elapsed_ms = int((time.monotonic() - task["started"]) * 1000)
-        write_json_atomic(
+        written = write_terminal_if_absent(
             task_dir / "status.json",
             {
                 "state": "cancelled",
@@ -178,6 +204,11 @@ class Executor:
                 "duration_ms": elapsed_ms,
             },
         )
+        # worker 可能恰好在同一拍写出了成功终态。已有的终态是事实，
+        # 只写一次保护会拒绝 cancelled，并在这里释放执行锁。
+        if not written:
+            self._release(task_id)
+            return True, "任务已经结束，请查看生成结果"
 
         popen: subprocess.Popen = task["popen"]
         try:
@@ -201,7 +232,11 @@ class Executor:
         task_dir: Path = task["dir"]
         elapsed_ms = int((time.monotonic() - task["started"]) * 1000)
         final = timeout_final(elapsed_ms)
-        write_json_atomic(task_dir / "status.json", final)
+        written = write_terminal_if_absent(task_dir / "status.json", final)
+        if not written:
+            existing = read_json(task_dir / "status.json")
+            self._release(task_id)
+            return _map_final(existing or final)
         try:
             task["popen"].kill()
         except OSError as e:
@@ -247,8 +282,8 @@ class Executor:
                 # 和超时/取消同一个顺序：先落终态再放锁，之后来查的轮询读到的才是"结果未知"。
                 logger.error("worker 异常退出 task=%s exit=%s，结果未知", task_id, code)
                 try:
-                    write_json_atomic(task_dir / "status.json", crash_final(code))
-                except OSError as e:  # 磁盘满也要放锁，否则 reaper 线程会被异常带走
+                    write_terminal_if_absent(task_dir / "status.json", crash_final(code))
+                except (OSError, TimeoutError) as e:  # 磁盘满也要放锁，否则 reaper 线程会被异常带走
                     logger.warning("崩溃终态写入失败 task=%s: %s", task_id, e)
             self._release(task_id)
 
@@ -275,9 +310,23 @@ class Executor:
         )
 
     def _release(self, task_id: str) -> None:
-        self._tasks.pop(task_id, None)
-        if self._current_task_id == task_id:
-            self._current_task_id = None
+        with self._state_lock:
+            self._tasks.pop(task_id, None)
+            if self._current_task_id == task_id:
+                self._current_task_id = None
+        self._release_lock(task_id)
+
+    def _release_lock(self, task_id: str) -> None:
+        """只有锁的持有者才能放锁。
+
+        不认归属时，一个早已结束的任务被再释放一次（reaper 与轮询竞速、
+        迟到的取消），放掉的是新任务的锁，下一个 start 就能在 worker 仍
+        驱动 Photoshop 时插进来。
+        """
+        with self._state_lock:
+            if self._lock_owner != task_id:
+                return
+            self._lock_owner = None
         try:
             self._held.release()
         except RuntimeError:
@@ -286,6 +335,8 @@ class Executor:
     def _cleanup_old_dirs(self, root: Path) -> None:
         dirs = sorted((d for d in root.iterdir() if d.is_dir()), reverse=True)
         for stale in dirs[KEEP_TASK_DIRS:]:
+            if not (stale / "result.json").is_file():
+                continue
             try:
                 import shutil
 

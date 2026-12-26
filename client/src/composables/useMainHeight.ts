@@ -1,7 +1,7 @@
 /**
  * 主窗高度自适应（composable）
  *
- * 迷你主窗只有「模板+合作伙伴 / 作者 / 标题 / 生成按钮」四行。高度写死必然
+ * 迷你主窗只有「模板+合作代理 / 作者 / 标题 / 生成按钮」四行。高度写死必然
  * 留死白：380 高时下方空出 140px（占 37%，纯浪费），压到 260 又装不下
  * 生成结果条 + 注意事项。所以高度不写死，让内容决定：
  *   内容变了 → 量一次自然高度 → 让 Rust 改窗口高度。
@@ -10,18 +10,19 @@
  */
 
 import { nextTick, onMounted, onUnmounted, watch, type Ref } from 'vue'
-import { hasTauri, setMainHeight } from '../api/windowCtl'
+import { hasTauri, setMainHeight, type MainMode } from '../api/windowCtl'
 import type { Route } from './useHashRoute'
 
-const MAIN_H_MIN = 180
+const MAIN_H_MIN = 164
 const MAIN_H_MAX = 560
 
-export function useMainHeight(opts: { route: Ref<Route>; booting: Ref<boolean> }) {
+export function useMainHeight(opts: { route: Ref<Route>; booting: Ref<boolean>; mode: Ref<MainMode> }) {
   let autoFit = true
   let appliedH = 0
   let fitRaf = 0
   let contentRO: ResizeObserver | undefined
   let contentMO: MutationObserver | undefined
+  const resizeTargets = new Set<Element>()
 
   /**
    * 取一个块的内容高度。
@@ -63,7 +64,7 @@ export function useMainHeight(opts: { route: Ref<Route>; booting: Ref<boolean> }
   }
 
   function fitMainHeight() {
-    if (!hasTauri() || opts.route.value !== 'main' || !autoFit) return
+    if (!hasTauri() || opts.route.value !== 'main' || !autoFit || opts.mode.value === 'float') return
     const bodyEl = document.querySelector('.body') as HTMLElement | null
     if (!bodyEl) return
     const natural = naturalMainHeight()
@@ -84,8 +85,13 @@ export function useMainHeight(opts: { route: Ref<Route>; booting: Ref<boolean> }
     const canShrink = window.innerHeight - target >= 6
     if (!needsGrow && !canShrink) return
     if (target === appliedH) return
+    const previousApplied = appliedH
     appliedH = target
-    setMainHeight(target).catch(() => {})
+    void setMainHeight(target).catch((e) => {
+      // 命令失败时窗口其实仍是旧高度；恢复内部值，否则之后会被当成"已适配"而永不重试。
+      if (appliedH === target) appliedH = previousApplied
+      console.warn('调整主窗高度失败', e)
+    })
   }
 
   function scheduleFit() {
@@ -97,21 +103,49 @@ export function useMainHeight(opts: { route: Ref<Route>; booting: Ref<boolean> }
   }
 
   /**
-   * 盯住内容：节点增删（结果条出现/收起、按钮文案切换）与自身高度变化都要重量。
+   * 只更新观察目标，不重建 observer。
+   * MutationObserver 若在回调里重建自己，结果条/按钮每闪一次都会经历
+   * disconnect → observe，界面频繁变化时反而制造更多抖动。
    */
+  function syncResizeTargets(bodyEl: HTMLElement) {
+    if (!contentRO) return
+    const next = new Set<Element>([
+      bodyEl,
+      ...bodyEl.querySelectorAll('.form-body, .result'),
+      ...document.querySelectorAll('.app > .toast-wrap, .app > .statusbar'),
+    ])
+    for (const el of resizeTargets) {
+      if (!next.has(el)) contentRO.unobserve(el)
+    }
+    for (const el of next) {
+      if (!resizeTargets.has(el)) contentRO.observe(el)
+    }
+    resizeTargets.clear()
+    next.forEach(el => resizeTargets.add(el))
+  }
+
+  function stopWatchingContent() {
+    contentMO?.disconnect()
+    contentRO?.disconnect()
+    resizeTargets.clear()
+  }
+
   function watchMainContent() {
     const bodyEl = document.querySelector('.body') as HTMLElement | null
-    if (!bodyEl) return
-    contentRO?.disconnect()
-    contentRO = new ResizeObserver(() => scheduleFit())
-    // 这些块不会被 flex 拉伸，高度变化就等于内容变化
-    bodyEl.querySelectorAll('.form-body, .result').forEach((el) => contentRO!.observe(el))
-    contentRO.observe(bodyEl)
-    contentMO?.disconnect()
-    contentMO = new MutationObserver(() => {
-      watchMainContent()
-      scheduleFit()
-    })
+    if (!bodyEl) {
+      stopWatchingContent()
+      return
+    }
+    if (!contentRO) contentRO = new ResizeObserver(() => scheduleFit())
+    if (!contentMO) {
+      contentMO = new MutationObserver(() => {
+        const current = document.querySelector('.body') as HTMLElement | null
+        if (current) syncResizeTargets(current)
+        scheduleFit()
+      })
+    }
+    syncResizeTargets(bodyEl)
+    contentMO.disconnect()
     contentMO.observe(bodyEl, { childList: true, subtree: true })
   }
 
@@ -125,9 +159,14 @@ export function useMainHeight(opts: { route: Ref<Route>; booting: Ref<boolean> }
   }
 
   /** 主窗内容就位后再开始自适应：启动期只有「正在启动…」，量了也没意义 */
-  watch([opts.booting, opts.route], async () => {
+  watch([opts.booting, opts.route, opts.mode], async () => {
+    autoFit = true
+    appliedH = 0
     await nextTick()
-    if (opts.booting.value || opts.route.value !== 'main') return
+    if (opts.booting.value || opts.route.value !== 'main' || opts.mode.value === 'float') {
+      stopWatchingContent()
+      return
+    }
     watchMainContent()
     scheduleFit()
   })
@@ -135,8 +174,7 @@ export function useMainHeight(opts: { route: Ref<Route>; booting: Ref<boolean> }
   onMounted(() => window.addEventListener('resize', onWinResize))
   onUnmounted(() => {
     if (fitRaf) cancelAnimationFrame(fitRaf)
-    contentRO?.disconnect()
-    contentMO?.disconnect()
+    stopWatchingContent()
     window.removeEventListener('resize', onWinResize)
   })
 }

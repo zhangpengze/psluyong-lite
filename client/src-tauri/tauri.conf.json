@@ -14,13 +14,14 @@
     "windows": [
       {
         "title": "期刊录用助手",
-        "width": 360,
-        "height": 222,
+        "width": 340,
+        "height": 208,
         "minWidth": 300,
-        "minHeight": 180,
+        "minHeight": 164,
         "resizable": true,
         "center": true,
-        "decorations": true
+        "decorations": false,
+        "shadow": false
       }
     ],
     "security": {
@@ -29,11 +30,16 @@
   },
   "bundle": {
     "active": true,
+    "publisher": "山西文苑新章文化传媒有限公司",
     "targets": ["nsis"],
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.ico"],
     "resources": ["sidecar-dist/**/*"],
     "windows": {
       "nsis": {
+        "languages": ["SimpChinese"],
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "installerHooks": "installer.nsh",
         "installMode": "currentUser"
       }
     }

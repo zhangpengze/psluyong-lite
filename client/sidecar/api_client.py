@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -25,7 +26,7 @@ DEFAULT_MAX_UPLOAD_BYTES = 63 * 1024 * 1024
 # 同一进程内按 base_url 缓存；/status 每分钟会刷新一次
 _MAX_UPLOAD_CACHE: dict[str, int] = {}
 # 服务端业务日期（YYYY-MM-DD）：客户端"今天"以它为准，不认本机时钟
-_SERVER_TODAY_CACHE: dict[str, str] = {}
+_SERVER_TODAY_CACHE: dict[str, tuple[date, float]] = {}
 
 
 class ServerError(Exception):
@@ -62,11 +63,16 @@ class ApiClient:
         except ValueError:
             payload = {}
 
-        if resp.status_code >= 400 or not payload.get("ok", False):
+        if not isinstance(payload, dict):
+            raise ServerError("服务器响应格式异常")
+        if resp.status_code >= 400 or payload.get("ok") is not True:
             message = payload.get("error") or f"服务器返回 {resp.status_code}"
             raise ServerError(message, resp.status_code, payload)
 
         return payload
+
+    def report_sync(self, payload: dict) -> None:
+        self._request("POST", "/api/v1/sync-status", json=payload, timeout=5)
 
     # ========== 记录提交 ==========
     def submit_record(self, fields: dict, image_path: Path | None) -> dict:
@@ -74,27 +80,72 @@ class ApiClient:
         files = None
         handle = None
         try:
-            if image_path and image_path.is_file():
-                handle = open(image_path, "rb")
+            if image_path or fields.get("status") == "success":
+                try:
+                    if not image_path:
+                        raise FileNotFoundError
+                    handle = open(image_path, "rb")
+                    if not handle.read(1):
+                        raise OSError
+                    handle.seek(0)
+                except OSError as exc:
+                    raise ServerError("图片缺失或无法读取，请恢复原文件后重新上传", 400, {"preserve": True}) from exc
                 files = {"image": (image_path.name, handle, "application/octet-stream")}
-            elif image_path:
-                # 传进来的图不见了。**仍然照发**（"生成失败"的记录本来就没有图，
-                # 不能一概拒发），但留一条日志：否则服务端落一条没图的记录，
-                # 现场只剩"图片呢？"而无从查起。离线补传那条路已在 queue 里
-                # 拦住这种情况（转死信），这里兜的是首次上报。
-                logger.warning("要上传的成品图已不在，本次不带图提交: %s", image_path)
+                data["require_image"] = "1"
             payload = self._request(
                 "POST", "/api/v1/records", data=data, files=files, timeout=UPLOAD_TIMEOUT
             )
-            return payload.get("data", {})
+            record = payload.get("data")
+            if not isinstance(record, dict) or type(record.get("id")) is not int or record["id"] <= 0:
+                raise ServerError("服务器未返回有效记录编号，暂未确认上传")
+            if fields.get("status") == "success" and record.get("has_image") is not True:
+                raise ServerError("记录已提交，但服务器未确认图片，请联系主管核对", 400, {"preserve": True})
+            return record
         finally:
             if handle:
                 handle.close()
 
-    def health(self) -> bool:
+    def report_generation_event(self, event: dict) -> dict:
+        """上报一次生成运行事实；与图片/业务投稿完全解耦。"""
+        payload = self._request(
+            "POST", "/api/v1/generation-events", json=event, timeout=8
+        )
+        data = payload.get("data")
+        if not isinstance(data, dict) or not data.get("event_id"):
+            raise ServerError("服务器未确认诊断事件")
+        return data
+
+    def has_image(self, record_id: int) -> bool:
+        """核对历史记录是否真的保留了成品图；不用原图重复上传。"""
+        if type(record_id) is not int or record_id <= 0:
+            return False
         try:
-            resp = net.get(f"{self.base_url}/health", timeout=3)
+            response = self._request(
+                "GET", f"/api/v1/records/{record_id}", timeout=DEFAULT_TIMEOUT
+            )
+        except ServerError as exc:
+            if exc.status == 404:
+                return False
+            raise
+        record = response.get("data") or {}
+        return record.get("has_image") is True
+
+    def health(self, timeout: float = 3) -> bool:
+        # 空地址 / 出厂本机调试值：不发请求。否则每条记录、每次轮询都白等
+        # 3 秒超时，甚至把探测打到员工自己电脑的 8080 上。
+        from . import server_config
+
+        base = (self.base_url or "").strip().rstrip("/")
+        if not base or base == server_config.LOOPBACK_DEFAULT:
+            return False
+        try:
+            sent_at = time.monotonic()
+            resp = net.get(f"{self.base_url}/health", timeout=timeout)
+            if resp.status_code != 200:
+                return False
             payload = resp.json() if resp.content else {}
+            if not isinstance(payload, dict) or payload.get("ok", True) is not True:
+                return False
             limit_mb = int(payload.get("max_upload_mb") or 0)
             if limit_mb > 0:
                 _MAX_UPLOAD_CACHE[self.base_url] = max(
@@ -102,12 +153,15 @@ class ApiClient:
                 )
             today = str(payload.get("today") or "").strip()
             if today:
-                _SERVER_TODAY_CACHE[self.base_url] = today
+                ttl = min(60, max(0, int(payload.get("date_ttl", 0))))
+                _SERVER_TODAY_CACHE[self.base_url] = (date.fromisoformat(today), sent_at + ttl)
+            else:
+                _SERVER_TODAY_CACHE.pop(self.base_url, None)
             return True
         except (requests.RequestException, ValueError, TypeError):
             return False
 
-    def business_today(self) -> date:
+    def business_today(self, *, timeout: float = 3) -> date:
         """服务端的"业务日期"。
 
         员工机器的时钟被改过、时区设错时，本机 `date.today()` 会和服务端差一天，
@@ -115,13 +169,12 @@ class ApiClient:
         回传的 `today` 为准，只在拿不到时退回本机日期（离线也要能看历史）。
         """
         cached = _SERVER_TODAY_CACHE.get(self.base_url)
-        if not cached and self.health():
-            cached = _SERVER_TODAY_CACHE.get(self.base_url)
-        if cached:
-            try:
-                return date.fromisoformat(cached)
-            except ValueError:
-                logger.warning("服务端业务日期格式异常: %r，退回本机日期", cached)
+        if cached and time.monotonic() < cached[1]:
+            return cached[0]
+        if self.health(timeout=timeout):
+            refreshed = _SERVER_TODAY_CACHE.get(self.base_url)
+            if refreshed:
+                return refreshed[0]
         return date.today()
 
     def upload_limit_bytes(self) -> int:
@@ -148,6 +201,12 @@ class ApiClient:
         start: str = "",
         end: str = "",
         page: int = 1,
+        keyword: str = "",
+        status: str = "",
+        journal_name: str = "",
+        journal_time: str = "",
+        partner: str = "",
+        facets: bool = False,
     ) -> dict:
         """返回 {items, total, page, pages, size}。
 
@@ -156,6 +215,18 @@ class ApiClient:
         其实是"最近 7 天"（真实误导）。
         """
         params: dict[str, Any] = {"size": size, "page": max(1, int(page))}
+        if keyword:
+            params["q"] = keyword
+        if status:
+            params["status"] = status
+        if journal_name:
+            params["journal_name"] = journal_name
+        if journal_time:
+            params["journal_time"] = journal_time
+        if partner:
+            params["partner"] = partner
+        if facets:
+            params["facets"] = "1"
         if employee:
             params["employee"] = employee
         if start:
@@ -166,16 +237,27 @@ class ApiClient:
         return {
             "items": payload.get("items", []),
             "total": int(payload.get("total") or 0),
+            **({"export_limit": payload["export_limit"]} if "export_limit" in payload else {}),
             "page": int(payload.get("page") or 1),
             "pages": int(payload.get("pages") or 1),
             "size": int(payload.get("size") or size),
+            **({"facets": payload.get("facets", {})} if facets else {}),
+            **{key: payload[key] for key in ("today", "today_count") if key in payload},
         }
 
+    def rename_journal(self, old: str, name: str) -> dict:
+        return self._request(
+            "POST", "/api/v1/journals/rename", json={"old": old, "name": name}, timeout=8
+        )
+
     def export_records(
-        self, employee: str, start: str = "", end: str = ""
+        self, employee: str, start: str = "", end: str = "", *, keyword="", status="",
+        journal_name="", journal_time="", partner=""
     ) -> tuple[bytes, dict]:
         """按员工导出 CSV，返回 (内容, 响应头)。"""
-        params: dict[str, Any] = {}
+        filters = dict(q=keyword, status=status, journal_name=journal_name,
+                       journal_time=journal_time, partner=partner)
+        params: dict[str, Any] = {k: v for k, v in filters.items() if v}
         if employee:
             params["employee"] = employee
         if start:

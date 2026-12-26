@@ -65,7 +65,7 @@ def locate(item: dict) -> tuple[Path | None, bool]:
             continue
         declared = True
         path = Path(raw)
-        if path.is_file():
+        if path.is_file() and path.stat().st_size:
             return path, False
     return None, declared
 
@@ -77,39 +77,24 @@ def discard(item: dict) -> None:
         Path(raw).unlink(missing_ok=True)
 
 
-def to_dead(item: dict, target_dir: Path, stem: str) -> None:
-    """死信留档要自带图：把副本挪进 dead/，人工重试时还能补上。"""
-    raw = str(item.get("buffered_image") or "").strip()
+def stage_copy(item: dict, directory: Path, stem: str) -> Path | None:
+    """先准备目标副本，只有 JSON 完成切换后才能清理旧图。"""
+    raw = item.get("buffered_image")
     if not raw:
-        return
-    src = Path(raw)
-    if not src.is_file():
-        return
+        return None
+    source = Path(raw)
+    if not source.is_file() or source.parent == directory:
+        return None
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / f"{stem}{source.suffix or '.jpg'}"
+    temporary = target.with_suffix(target.suffix + ".tmp")
     try:
-        target_dir.mkdir(parents=True, exist_ok=True)
-        dest = target_dir / f"{stem}{src.suffix or '.jpg'}"
-        os.replace(src, dest)
-        item["buffered_image"] = str(dest)
-    except OSError as e:
-        # 图留在缓冲里也不丢数据，最坏情况是按保留期被清掉
-        logger.warning("死信留档时挪图失败（记录已留档，图仍在缓冲）: %s", e)
-
-
-def restore(item: dict) -> None:
-    """死信回到队列时把图从 dead/ 搬回缓冲，别让图长期压在死信目录里。"""
-    raw = str(item.get("buffered_image") or "").strip()
-    if not raw:
-        return
-    src = Path(raw)
-    if not src.is_file() or src.parent == BUFFER_DIR:
-        return
-    try:
-        _ensure()
-        dest = BUFFER_DIR / src.name
-        os.replace(src, dest)
-        item["buffered_image"] = str(dest)
-    except OSError as e:
-        logger.warning("死信回队列时挪图失败（继续用原路径的副本）: %s", e)
+        shutil.copy2(source, temporary)
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    item["buffered_image"] = str(target)
+    return source
 
 
 def prune(pending_dir: Path, dead_dir: Path, days: int = RETENTION_DAYS, now: float | None = None) -> int:

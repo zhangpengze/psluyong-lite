@@ -9,40 +9,6 @@
 (function () {
   'use strict';
 
-  var THEME_KEY = 'psluyong-theme';
-  var THEME_LABEL = { auto: '主题：跟随系统', light: '主题：浅色', dark: '主题：深色' };
-  var THEME_NEXT = { auto: 'light', light: 'dark', dark: 'auto' };
-
-  /* ---------- 主题 ---------- */
-  function readTheme() {
-    try {
-      var saved = localStorage.getItem(THEME_KEY);
-      if (saved === 'dark' || saved === 'light') return saved;
-    } catch (e) { /* 隐私模式下 localStorage 可能抛错，退回系统偏好 */ }
-    return 'auto';
-  }
-
-  function applyTheme(theme) {
-    if (theme === 'auto') document.documentElement.removeAttribute('data-theme');
-    else document.documentElement.setAttribute('data-theme', theme);
-  }
-
-  function syncThemeButton() {
-    var btn = document.getElementById('theme-toggle');
-    if (!btn) return;
-    var theme = readTheme();
-    var label = btn.querySelector('.theme-label');
-    if (label) label.textContent = THEME_LABEL[theme];
-    btn.setAttribute('aria-label', THEME_LABEL[theme] + '，点击切换');
-  }
-
-  window.cycleTheme = function () {
-    var next = THEME_NEXT[readTheme()];
-    try { localStorage.setItem(THEME_KEY, next); } catch (e) { /* 忽略 */ }
-    applyTheme(next);
-    syncThemeButton();
-  };
-
   /* ---------- 遮罩层（灯箱 / 弹窗共用）---------- */
   var lastFocused = null;
 
@@ -85,7 +51,14 @@
     // 大图经内网加载有等待：loading 类让 CSS 画转圈，加载完（或失败）摘掉
     box.classList.add('loading');
     img.onload = function () { box.classList.remove('loading'); };
-    img.onerror = function () { box.classList.remove('loading'); };
+    var message = document.getElementById('lightbox-error');
+    message.hidden = true;
+    img.hidden = false;
+    img.onerror = function () {
+      box.classList.remove('loading');
+      img.hidden = true;
+      message.hidden = false;
+    };
     img.src = src;
     img.alt = alt || '成品图';
     openOverlay(box);
@@ -97,7 +70,10 @@
     closeOverlay(box);
     box.classList.remove('loading');
     var img = document.getElementById('lightbox-img');
-    if (img) img.removeAttribute('src');
+    if (img) {
+      img.onerror = null;
+      img.removeAttribute('src');
+    }
   };
 
   /* ---------- 确认弹窗（Promise 版 confirm）---------- */
@@ -120,6 +96,14 @@
     okBtn.className = 'btn ' + (opts.danger === false ? '' : 'danger');
 
     openOverlay(modal);
+    // 危险操作：焦点留在模板里带 data-autofocus 的「取消」上，误按回车不会删数据。
+    // 非破坏性操作（恢复等）把焦点给「确认」，少按一次 Tab。
+    if (opts.danger !== false) {
+      var cancelBtn = modal.querySelector('[data-modal-cancel]');
+      if (cancelBtn) cancelBtn.focus();
+    } else {
+      okBtn.focus();
+    }
     return new Promise(function (resolve) {
       confirmResolve = resolve;
     });
@@ -180,6 +164,13 @@
     }
   };
 
+  document.addEventListener('keydown', function (e) {
+    if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('img[data-full]')) {
+      e.preventDefault();
+      e.target.click();
+    }
+  });
+
   /* ---------- 事件委托 ---------- */
   document.addEventListener('click', function (e) {
     // 缩略图 / 带 data-full 的元素 → 开灯箱
@@ -194,13 +185,13 @@
     var overlay = e.target.classList && (e.target.classList.contains('lightbox') || e.target.classList.contains('modal'));
     if (overlay && !e.target.closest('.modal-card')) {
       if (e.target.id === 'confirm-modal') settleConfirm(false);
-      else closeOverlay(e.target);
+      else window.closeLightbox();
       return;
     }
 
     if (e.target.closest('[data-close-overlay]')) {
       e.preventDefault();
-      closeOverlay(e.target.closest('.lightbox, .modal'));
+      window.closeLightbox();
       return;
     }
 
@@ -222,20 +213,61 @@
     }
   });
 
+  // 管理类表单先确认再提交；后端仍会重新校验身份、最后管理员与 CSRF。
+  document.addEventListener('submit', async function (e) {
+    var form = e.target.closest('form[data-confirm]');
+    if (!form || form.dataset.confirmed === '1') return;
+    e.preventDefault();
+    var ok = await confirmDialog({
+      title: form.dataset.confirm || '请确认',
+      message: form.dataset.confirmMessage || '',
+      okText: form.dataset.confirm || '确认',
+      danger: true
+    });
+    if (!ok) return;
+    form.dataset.confirmed = '1';
+    if (form.requestSubmit) form.requestSubmit();
+    else form.submit();
+  });
+
   // Esc：先关确认弹窗与灯箱，再交给页面自己的处理（详情行折叠）
+  //
+  // 【一次 Esc 只能关一层】ui.js 与 records.js 的 keydown 都挂在 document 上，
+  // 同一个节点上的监听器之间 stopPropagation() 是无效的（那只拦父/子节点），
+  // 必须 stopImmediatePropagation() 才能截断后续监听器。原来只调了
+  // preventDefault，事件照旧传给 records.js；而 records.js 的守卫查的是
+  // 「此刻 DOM 里还有没有 .modal.open」——此时弹窗已被我们同步关掉，
+  // 守卫失效，详情行被同一次按键一起收起。
+  // 遮罩开着时，键盘输入本来就只该给遮罩用，截断所有后续键盘处理是对的。
   document.addEventListener('keydown', function (e) {
     if (e.key !== 'Escape') return;
     var confirmBox = document.getElementById('confirm-modal');
     if (confirmBox && confirmBox.classList.contains('open')) {
       e.preventDefault();
+      e.stopImmediatePropagation();
       settleConfirm(false);
       return;
     }
     var lightbox = document.getElementById('lightbox');
     if (lightbox && lightbox.classList.contains('open')) {
       e.preventDefault();
+      e.stopImmediatePropagation();
       window.closeLightbox();
     }
+  });
+
+  // Enter：弹窗里默认按「取消」结算。焦点本来就落在取消按钮上，浏览器会自然触发；
+  // 这里兼的是焦点跑到卡片空白处（读屏软件移动虚拟光标等）的情形：
+  // 删除是不可撤销的，「回车」绝不能碰巧等于「确认」。
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Enter') return;
+    var confirmBox = document.getElementById('confirm-modal');
+    if (!confirmBox || !confirmBox.classList.contains('open')) return;
+    var okBtn = confirmBox.querySelector('[data-modal-ok]');
+    // 焦点明确在「确认」上时交给按钮自己——Tab 过去再回车是用户的主动选择
+    if (okBtn && document.activeElement === okBtn) return;
+    e.preventDefault();
+    settleConfirm(false);
   });
 
   // 焦点别跑出遮罩：弹窗与灯箱都做 Tab 首尾循环，够满足键盘可用
@@ -258,77 +290,4 @@
     }
   });
 
-  /* ---------- 宽表横向滚动提示 ----------
-     只在内容真的溢出时给容器加 has-left / has-right，
-     边缘内阴影由 CSS 画；滚到哪头就收起哪头，不误导。 */
-  function syncTableHints() {
-    var wraps = document.querySelectorAll('.table-wrap');
-    for (var i = 0; i < wraps.length; i++) {
-      var w = wraps[i];
-      // 用表格实际布局宽度判断，而不是容器的 scrollWidth：table 的 scrollWidth
-      // 会把各列 min-content 也算进去，明明放得下也会多报十几像素，
-      // 结果就是不该出现提示的地方出现提示、还能空滚一小段。
-      var table = w.querySelector('table');
-      var contentW = table ? table.offsetWidth : w.scrollWidth;
-      var over = contentW - w.clientWidth > 2;
-      w.classList.toggle('is-scrollable', over);
-      w.classList.toggle('has-left', over && w.scrollLeft > 1);
-      w.classList.toggle('has-right', over && w.scrollLeft + w.clientWidth < contentW - 2);
-    }
-  }
-  window.syncTableHints = syncTableHints;
-
-  var hintTick = false;
-  function scheduleTableHints() {
-    if (hintTick) return;
-    hintTick = true;
-    requestAnimationFrame(function () { hintTick = false; syncTableHints(); });
-  }
-
-  // 捕获阶段接住所有滚动容器（表格自己滚的时候也算）
-  document.addEventListener('scroll', scheduleTableHints, true);
-  window.addEventListener('resize', scheduleTableHints);
-
-  // 只在变动真的触及表格容器时才排程重算：toast / 灯箱 / 主题切换等无关 DOM
-  // 变动不再触发测量，省掉无意义的 rAF。表格本身可能被轮询整体替换（数据概览），
-  // 所以观察稳定的 body 子树、按是否触及 .table-wrap 过滤，而不是直接绑表格节点。
-  function nodeInTable(el) {
-    return !!(el && el.nodeType === 1 && el.closest && el.closest('.table-wrap'));
-  }
-  function listHasTable(list) {
-    if (!list) return false;
-    for (var j = 0; j < list.length; j++) {
-      var n = list[j];
-      if (n.nodeType !== 1) continue;
-      if (n.classList && n.classList.contains('table-wrap')) return true;
-      if (n.querySelector && n.querySelector('.table-wrap')) return true;
-    }
-    return false;
-  }
-  function mutationTouchesTable(mutations) {
-    for (var i = 0; i < mutations.length; i++) {
-      var m = mutations[i];
-      if (nodeInTable(m.target) || listHasTable(m.addedNodes) || listHasTable(m.removedNodes)) return true;
-    }
-    return false;
-  }
-  // 表格内容会被轮询/详情展开替换，DOM 变了也要重算
-  if (window.MutationObserver) {
-    new MutationObserver(function (mutations) {
-      if (mutationTouchesTable(mutations)) scheduleTableHints();
-    }).observe(document.body || document.documentElement, {
-      childList: true,
-      subtree: true
-    });
-  }
-
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', function () {
-      syncThemeButton();
-      syncTableHints();
-    });
-  } else {
-    syncThemeButton();
-    syncTableHints();
-  }
 })();

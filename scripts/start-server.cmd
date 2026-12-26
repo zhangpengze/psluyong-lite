@@ -9,23 +9,14 @@ if not exist ".venv\Scripts\python.exe" (
   exit /b 1
 )
 
-echo ============================================
-echo  1/2  停止旧的 8080 进程
-echo ============================================
-for /f "tokens=5" %%p in ('netstat -ano ^| findstr ":8080" ^| findstr "LISTENING"') do (
-  echo   杀掉旧的进程 PID %%p
-  taskkill /f /pid %%p >nul 2>&1
+echo 重启当前仓库的 8080 开发服务。只接管本启动器登记的进程。
+echo 不认识的监听进程会被拒绝，不会按端口误杀。
+".venv\Scripts\python.exe" scripts\dev_server.py --port 8080
+if errorlevel 1 (
+  echo.
+  echo [错误] 开发服务启动失败，请查看上方输出。
+  pause
+  exit /b 1
 )
-timeout /t 1 >nul
-echo  完成
-
-echo.
-echo ============================================
-echo  2/2  启动服务（含日报调度器）
-echo  Ctrl+C 可停止
-echo ============================================
-".venv\Scripts\python.exe" -m server.run
-
-echo.
-echo 服务已退出。
+echo 运行版本已输出；服务正在独立进程运行。
 pause

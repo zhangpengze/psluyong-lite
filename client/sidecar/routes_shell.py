@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 from flask import Flask, jsonify, request
@@ -30,16 +31,19 @@ def _resolve(path: Path) -> Path:
 
 
 def _allowed_open_roots(cfg) -> list[Path]:
-    """「打开文件夹」允许落地的根目录：输出目录、模板目录、本机数据目录。
+    """「打开文件夹」允许落地的根目录：输出目录、备份目录、模板目录、本机数据目录。
 
-    只放这三个地方，是因为这个按钮的所有正当用途都在里面：生成完打开成品
-    所在目录、记录页打开输出目录、诊断包/日志目录。多放一个根，就多一条
-    "把本机任意目录（含系统目录）打开给调用方看"的路。
+    只放这几个地方，是因为这个按钮的所有正当用途都在里面：生成完打开成品
+    所在目录、记录页打开输出目录、核对自动备份、诊断包/日志目录。多放一个根，
+    就多一条"把本机任意目录（含系统目录）打开给调用方看"的路。
+
+    备份目录必须在列：它是员工自己配置的成品副本目录，"备份到底有没有写进去"
+    是备份功能唯一可自证的检查方式，挡在白名单外等于让员工只能手打路径。
     """
     from .config import app_data_dir
 
     roots: list[Path] = []
-    for raw in (cfg.output_dir, getattr(cfg, "template_dir", "")):
+    for raw in (cfg.output_dir, getattr(cfg, "backup_dir", ""), getattr(cfg, "template_dir", "")):
         text = (raw or "").strip()
         if text:
             roots.append(_resolve(Path(text)))
@@ -51,8 +55,8 @@ def _is_inside(target: Path, roots: list[Path]) -> bool:
     """target 是否落在某个允许的根目录里（根本身也算）。
 
     比的是规范化后的绝对路径，所以 `..\\..\\Windows` 这类串没用；
-    Windows 路径大小写不敏感，用 normcase 归一，否则 `D:\\期刊录用` 与
-    `d:\\期刊录用` 会被判成两个地方。
+    Windows 路径大小写不敏感，用 normcase 归一，否则 `D:\\期刊投稿` 与
+    `d:\\期刊投稿` 会被判成两个地方。
     """
     real = os.path.normcase(str(_resolve(target)))
     for root in roots:
@@ -95,14 +99,14 @@ def register_shell_routes(app: Flask, _client) -> None:
         cfg = load_config()
         raw = (request.args.get("path") or cfg.output_dir or "").strip()
         if not raw:
-            return jsonify({"ok": False, "error": "还没设置输出目录"}), 400
+            return jsonify({"ok": False, "error": "还没设置成品保存目录"}), 400
         target = Path(raw)
         if target.is_file():
             target = target.parent
         if not _is_inside(target, _allowed_open_roots(cfg)):
             logger.warning("拒绝打开白名单外的目录：%s", raw)
             return jsonify(
-                {"ok": False, "error": "只能打开本机的输出目录、模板目录或日志目录"}
+                {"ok": False, "error": "只能打开本机的成品保存目录、模板目录或日志目录"}
             ), 400
         try:
             if sys.platform == "win32":
@@ -132,14 +136,14 @@ def register_shell_routes(app: Flask, _client) -> None:
         return jsonify({"ok": True, "path": str(log_dir)})
 
     # ========== 诊断包 ==========
-    def _build_diagnostics():
+    def _build_diagnostics(out_dir=None):
         from . import diagnostics
 
         try:
             client = _client(load_config())
         except Exception:  # noqa: BLE001 - 配置坏了也要能出包，这正是最需要它的时候
             client = None
-        return diagnostics.build_bundle(client)
+        return diagnostics.build_bundle(client, out_dir=out_dir)
 
     @app.get("/diagnostics")
     def download_diagnostics():
@@ -161,23 +165,62 @@ def register_shell_routes(app: Flask, _client) -> None:
         """
         try:
             save_dir = _diagnostics_dir()
-            bundle = _build_diagnostics()
-            target = save_dir / bundle.name
-            os.replace(bundle, target)
+            # 在目标卷写完再原子发布。系统临时目录和数据目录可能不在同一盘。
+            with tempfile.TemporaryDirectory(dir=save_dir, prefix=".diag-") as staging:
+                bundle = _build_diagnostics(Path(staging))
+                target = save_dir / bundle.name
+                os.replace(bundle, target)
         except Exception as e:  # noqa: BLE001
             return jsonify({"ok": False, "error": f"生成诊断包失败：{e}"}), 200
         _reveal(target.parent)
         return jsonify({"ok": True, "path": str(target), "dir": str(target.parent)})
 
     # ========== 离线队列 ==========
+    @app.post("/queue/reassign")
+    def queue_reassign():
+        from .queue_origins import reassign
+
+        try:
+            return jsonify(ok=True, moved=reassign(load_config(), request.get_json(silent=True)))
+        except ValueError as exc:
+            return jsonify(ok=False, error=str(exc)), 409
+        except OSError:
+            return jsonify(ok=False, error="未全部转移，请检查磁盘并刷新后重试"), 500
+
+    @app.get("/queue/details")
+    def queue_details():
+        cfg = load_config()
+        page = max(1, request.args.get("page", 1, type=int))
+        size = min(200, max(1, request.args.get("size", 10, type=int)))
+        rows = []
+        paths = [(p, True) for p in queue.scoped(queue.dead_letters(), cfg)]
+        paths += [(p, False) for p in queue.scoped(queue.pending(), cfg)]
+        for path, dead in paths[(page - 1) * size:page * size]:
+            item = queue.load(path) or {}
+            fields = item.get("fields") or {}
+            own = bool(cfg.employee_name and queue.belongs(item, cfg))
+            rows.append({
+                "dead": dead,
+                "title": (fields.get("title") or "未命名") if own else "其他员工或无法识别的记录",
+                "author": fields.get("author", "") if own else "",
+                "reason": (item.get("dead_reason") or item.get("blocked_reason") or "") if own else "",
+                "date": fields.get("work_date", "") if own else "",
+                "template": fields.get("journal_name") or fields.get("template_name", "") if own else "",
+                "partner": fields.get("partner_name", "") if own else "",
+                "buffered": bool(item.get("buffered_image") or item.get("image_path")) if own else False,
+            })
+        return jsonify(ok=True, items=rows, total=len(paths),
+                       pages=max(1, (len(paths) + size - 1) // size))
+
     @app.get("/queue")
     def queue_status():
-        blocked = queue.blocked_items()
+        cfg = load_config()
+        blocked = queue.blocked_items(cfg)
         return jsonify(
             {
                 "ok": True,
-                "pending": len(queue.pending()),
-                "dead": len(queue.dead_letters()),
+                "pending": len(queue.scoped(queue.pending(), cfg)),
+                "dead": len(queue.scoped(queue.dead_letters(), cfg)),
                 "pending_blocked": len(blocked),
                 "blocked_reason": blocked[0]["reason"] if blocked else "",
             }
@@ -186,12 +229,14 @@ def register_shell_routes(app: Flask, _client) -> None:
     @app.post("/queue/flush")
     def queue_flush():
         cfg = load_config()
-        return jsonify({"ok": True, **queue.flush(_client(cfg))})
+        from .reporter import flush_diagnostics
+        flush_diagnostics(cfg, _client)
+        return jsonify({"ok": True, **queue.flush(_client(cfg), cfg)})
 
     @app.post("/queue/retry-dead")
     def queue_retry_dead():
         """把死信搬回队列并立刻试着补传一次。"""
-        moved = queue.retry_dead()
         cfg = load_config()
-        flushed = queue.flush(_client(cfg)) if moved["restored"] else queue.empty_result()
+        moved = queue.retry_dead(cfg)
+        flushed = queue.flush(_client(cfg), cfg) if moved["restored"] else queue.empty_result(cfg)
         return jsonify({"ok": True, "restored": moved["restored"], "failed": moved["failed"], **flushed})

@@ -47,6 +47,12 @@ ALLOWED_ORIGINS = {
     "https://tauri.localhost",
 }
 
+# 截图/界面验收会使用临时端口，保留 5173 作为默认值，同时允许显式传入端口。
+VITE_PORT = int(os.environ.get("FAKE_SIDECAR_VITE_PORT", "5173"))
+for origin in list(ALLOWED_ORIGINS):
+    if origin.endswith(":5173"):
+        ALLOWED_ORIGINS.add(origin.replace(":5173", f":{VITE_PORT}"))
+
 
 @app.after_request
 def _cors(resp):
@@ -63,14 +69,14 @@ CONFIG = {
     "api_key": "demo-key-0000",
     "employee_name": "张三",
     "ps_path": "C:/Program Files/Adobe/Adobe Photoshop 2023/Photoshop.exe",
-    "output_dir": "D:/期刊录用",
+    "output_dir": "D:/期刊投稿",
     "jpg_quality": 10,
     "auto_clear": True,
     "last_template_id": "t1",
     "last_partner": "华东出版社",
     "last_author": "陈明",
-    "partners": ["华东出版社", "南方文化", "示例合作伙伴"],
-    "template_dir": "D:/期刊录用/模板",
+    "partners": ["华东出版社", "南方文化", "示例合作代理"],
+    "template_dir": "D:/期刊投稿/模板",
     "author_placeholder": "{{作者}}",
     "title_placeholder": "{{标题}}",
     "filename_rule": "author_title",
@@ -85,12 +91,13 @@ CONFIG = {
     "settings_win_x": -1,
     "settings_win_y": -1,
     "theme": "dark",
+    "setup_wizard_done": True,
 }
 
 TEMPLATES = [
-    {"id": "t1", "name": "录用通知模板", "filename": "录用通知模板.psd", "size": 24 * 1024 * 1024},
-    {"id": "t2", "name": "封面模板", "filename": "封面模板.psd", "size": 18 * 1024 * 1024},
-    {"id": "t3", "name": "证书横版", "filename": "证书横版.psd", "size": 9 * 1024 * 1024},
+    {"id": "t1", "name": "教育研究", "filename": "教育研究.psd", "size": 24 * 1024 * 1024},
+    {"id": "t2", "name": "科技创新", "filename": "科技创新.psd", "size": 18 * 1024 * 1024},
+    {"id": "t3", "name": "经济管理", "filename": "经济管理.psd", "size": 9 * 1024 * 1024},
 ]
 
 _TITLES = [
@@ -157,12 +164,12 @@ def _history() -> list[dict]:
 
 
 def _png(seed: int, w: int = 360, h: int = 240) -> bytes:
-    """画一张像录用通知的图，便于判断缩略图是否正常"""
+    """绘制一张示例录用图，便于判断缩略图是否正常"""
     img = Image.new("RGB", (w, h), (250, 249, 245))
     d = ImageDraw.Draw(img)
     d.rectangle([0, 0, w, 34], fill=(37, 99, 235))
     d.text((12, 11), "JOURNAL ACCEPTANCE", fill=(255, 255, 255))
-    d.text((24, 70), "录用通知", fill=(30, 30, 30))
+    d.text((24, 70), "录用图", fill=(30, 30, 30))
     d.text((24, 100), f"No.{seed:04d}  基于深度学习的图像分割方法研究", fill=(60, 60, 60))
     d.rectangle([24, 170, w - 24, 172], fill=(210, 210, 210))
     d.text((24, 182), "示例出版社", fill=(90, 90, 90))
@@ -207,6 +214,7 @@ def status():
     return jsonify(
         {
             "ok": True,
+            "server_configured": True,
             "server_reachable": True,
             "com_available": True,
             "platform": "Windows-10",
@@ -243,6 +251,11 @@ def templates():
     return jsonify({"ok": True, "items": TEMPLATES, "template_dir": CONFIG["template_dir"]})
 
 
+@app.get("/templates/visible")
+def visible_templates():
+    return jsonify({"ok": True, "items": TEMPLATES, "template_dir": CONFIG["template_dir"]})
+
+
 @app.post("/templates/upload")
 def upload():
     return jsonify({"ok": True, "saved": [], "errors": [], "items": TEMPLATES})
@@ -251,6 +264,65 @@ def upload():
 @app.post("/templates/delete")
 def delete_template():
     return jsonify({"ok": True, "items": TEMPLATES})
+
+
+@app.post("/templates/settings")
+def template_settings():
+    return jsonify({"ok": True, "items": TEMPLATES})
+
+
+@app.post("/templates/journals/preset")
+def template_preset():
+    payload = request.get_json(force=True, silent=True) or {}
+    return jsonify({"ok": True, "presets": [payload.get("name", "")], "items": TEMPLATES})
+
+
+@app.post("/export")
+def export():
+    return jsonify({"ok": True, "task_id": "fake-export", "state": "started"})
+
+
+@app.get("/export/status")
+def export_status():
+    return jsonify(
+        {
+            "ok": True,
+            "finished": True,
+            "task_id": request.args.get("task_id", "fake-export"),
+            "uploaded": True,
+            "synced": True,
+            "queued": False,
+            "dead_lettered": False,
+            "image_path": CONFIG["output_dir"].rstrip("/\\") + "/张三_论文.jpg",
+            "image_name": "张三_论文.jpg",
+            "warnings": [],
+            "duration_ms": 4200,
+            "upload_message": "已同步（开发假服务）",
+            "record_id": 1,
+            "snapshot": {
+                "template_id": "t1",
+                "template_name": "教育研究",
+                "author": "张三",
+                "title": "论文",
+                "partner_name": "华东出版社",
+            },
+        }
+    )
+
+
+@app.post("/export/image")
+def export_image():
+    return jsonify({"ok": True})
+
+
+@app.post("/export/cancel")
+def export_cancel():
+    return jsonify({"ok": True, "task_id": "fake-export", "cancelled": True})
+
+
+@app.get("/templates/thumbnail")
+def template_thumbnail():
+    return Response(_png(1, 180, 240), mimetype="image/jpeg")
 
 
 @app.post("/templates/open-dir")
@@ -334,6 +406,11 @@ def retry_dead():
     return jsonify({"ok": True, "restored": 0, "failed": 0, "sent": 0, "skipped": 0, "remaining": 0, "dead": 0})
 
 
+@app.get("/queue/details")
+def queue_details():
+    return jsonify({"ok": True, "items": [], "total": 0, "pages": 1})
+
+
 @app.post("/open-folder")
 def open_folder():
     return jsonify({"ok": True})
@@ -342,6 +419,34 @@ def open_folder():
 @app.post("/logs/open")
 def open_logs():
     return jsonify({"ok": True, "path": ""})
+
+
+@app.post("/config/test")
+def test_config():
+    return jsonify(
+        {
+            "ok": True,
+            "result": {
+                "level": "ok",
+                "ok": True,
+                "message": "连接测试通过（开发假服务）",
+            },
+        }
+    )
+
+
+@app.post("/config/partners")
+def add_partner():
+    payload = request.get_json(force=True, silent=True) or {}
+    name = str(payload.get("name") or "").strip()
+    if name and name not in CONFIG["partners"]:
+        CONFIG["partners"].append(name)
+    return jsonify({"ok": True, "partners": CONFIG["partners"]})
+
+
+@app.post("/queue/reassign")
+def reassign_queue():
+    return jsonify({"ok": True, "moved": 0})
 
 
 if __name__ == "__main__":

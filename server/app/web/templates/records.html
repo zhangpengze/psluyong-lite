@@ -3,35 +3,86 @@
 {% block title %}录用记录{% endblock %}
 
 {% block content %}
-<div id="records-root" data-admin="{{ 'true' if me and me.is_admin else 'false' }}">
+<div id="records-root" data-account="{{ me.id }}" data-admin="{{ 'true' if me and me.is_admin else 'false' }}">
 
 <div class="page-head">
   <div>
     <h1>录用记录</h1>
-    <div class="sub">{{ start }} ~ {{ end }} · 共 {{ total }} 条{% if pages > 1 %} · 第 {{ page }} / {{ pages }} 页{% endif %}</div>
+    <div class="sub">工作日期 {{ start }} ~ {{ end }} · 共 {{ total }} 条成功投稿 · 可导出 {{ [total,export_limit]|min }} 条{% if pages > 1 %} · 第 {{ page }} / {{ pages }} 页{% endif %}</div>
+    <div class="sub">只展示通过校验并成功入库的成果。</div>
   </div>
   <div class="actions">
     <a class="btn ghost" href="{{ url_for('records.export_records', start=start, end=end, **filter_args) }}"
-       rel="nofollow">导出 CSV</a>
+       rel="nofollow" title="按当前筛选条件导出，最多 {{ export_limit }} 条">导出投稿明细 CSV</a>
   </div>
 </div>
 
-<form class="card mb-14" method="get" id="filter-form" role="search" aria-label="记录筛选">
+{% if daily %}
+  {% if expected != total %}
+  <div class="flash info" role="status">进入明细时，首页的 {{ expected }} 个与当前的 {{ total }} 个有差异，请刷新首页核对。</div>
+  {% endif %}
+  {% if daily|length > 1 %}
+  <details class="record-days" {% if daily|length <= 7 %}open{% endif %}>
+    <summary>{{ partner or ('未填合作代理' if unassigned else '匹配代理' if filter_args.get('overview_q') else '全部代理') }} · {{ filter_args.get('journal_name') or ('未填所属期刊' if filter_args.get('missing_template') else '匹配所属期刊' if filter_args.get('overview_q') else '全部所属期刊') }} · 每日投稿次数</summary>
+    <div>{% for day,n in daily.items() %}
+      {% if n %}<a href="{{ url_for('web.records',start=day,end=day,**filter_args) }}" aria-label="{{ day }} 投稿 {{ n }} 个">{{ day.strftime('%m-%d' if start.year == end.year else '%Y-%m-%d') }} <b>{{ n }}</b></a>
+      {% else %}<span>{{ day.strftime('%m-%d' if start.year == end.year else '%Y-%m-%d') }}　0</span>{% endif %}
+    {% endfor %}</div>
+  </details>
+  {% endif %}
+{% endif %}
+{% if total > export_limit %}
+<div class="flash info" role="status">匹配 {{ "{:,}".format(total) }} 条，本次仅导出最近 {{ "{:,}".format(export_limit) }} 条。请缩小日期范围分批导出。</div>
+{% endif %}
+<nav class="record-shortcuts" aria-label="常用查询">
+  {% if me.is_admin %}<a href="{{ url_for('web.generation_issues') }}">查看生成异常</a>{% endif %}
+  <a href="{{ url_for('web.records', start=start, end=end, recovered=1) }}">本期重试后成功</a>
+  <a href="{{ url_for('web.records', start=start, end=end, unassigned=1) }}">本期未填代理</a>
+  <button type="button" class="btn ghost sm" id="save-filter" hidden>保存当前查询</button>
+  <a id="saved-filter" hidden>打开已存查询</a>
+  <button type="button" class="btn ghost sm" id="clear-filter" hidden>清除保存</button>
+</nav>
+<form class="card mb-14 filter-collapsible" method="get" id="filter-form" role="search" aria-label="记录筛选">
+  {% if chosen_period %}<input type="hidden" name="period" value="{{ chosen_period }}">{% endif %}
+  {% if filter_args.get('recovered') %}<input type="hidden" name="recovered" value="1">{% endif %}
+  <div class="applied-filters">
+  {% for field,label in [('employee','员工'),('partner','代理'),('q','关键词'),('recovered','重试后成功')] if field in filter_args %}
+    <a class="chip active" href="{{ url_for('web.records', start=start,end=end,**removable[field]) }}" title="移除此条件">{{ label }}{% if field != 'recovered' %} · {{ {'failed':'失败','success':'成功'}.get(status,status) if field=='status' else filter_args[field] }}{% endif %} ×</a>
+  {% endfor %}
+  {% for field, label in [('journal_name', '所属期刊'), ('journal_time', '期刊时间'), ('missing_template', '未填所属期刊'), ('overview_q', '总览代理或所属期刊')] %}
+    {% if filter_args.get(field) %}
+      <label class="chip active"><input data-quick-filter type="checkbox" name="{{ field }}" value="{{ filter_args[field] }}" checked>
+        {{ label }}{% if field != 'missing_template' %} · {{ filter_args[field] }}{% endif %}
+      </label>
+    {% endif %}
+  {% endfor %}
+  </div>
   <div class="quick-ranges">
     {% for qr in quick_ranges %}
-      <a class="chip {{ 'active' if qr.active }}" href="{{ url_for('web.records', start=qr.start, end=qr.end, **filter_args) }}"
+      <a class="chip {{ 'active' if qr.active }}" href="{{ url_for('web.records', start=qr.start, end=qr.end, period=qr.key, **filter_args) }}"
          {% if qr.active %}aria-current="page"{% endif %}>{{ qr.label }}</a>
     {% endfor %}
+    <label class="chip {{ 'active' if unassigned }}">
+      <input type="checkbox" name="unassigned" value="1" {% if unassigned %}checked{% endif %}> 未填合作代理
+    </label>
   </div>
-  <div class="filter-bar">
+  {# 窄屏折叠开关：手机上五个筛选项换行后能吃到 322px 高，把首屏占掉四成。
+     桌面端由 .filter-toggle{display:none} 隐藏，筛选栏本来就只有一行高。
+     type="button" 必须写死，否则在 form 里默认是 submit，点一下就把表单提交了。 #}
+  <button type="button" class="filter-toggle" aria-expanded="false" aria-controls="filter-bar">
+    <span>筛选条件{% if employee or partner or status or q %} · {{ [employee, partner, status, q]|select|list|length }} 项已选{% endif %}</span>
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+  </button>
+  <div class="filter-bar" id="filter-bar">
     <div class="field">
       <label for="f-start">开始日期</label>
-      <input type="date" id="f-start" name="start" value="{{ start }}" max="{{ end }}">
+      <input type="date" id="f-start" name="start" value="{{ start }}" max="{{ today }}" required>
     </div>
     <div class="field">
       <label for="f-end">结束日期</label>
-      <input type="date" id="f-end" name="end" value="{{ end }}" max="{{ today }}">
+      <input type="date" id="f-end" name="end" value="{{ end }}" max="{{ today }}" required>
     </div>
+    <div class="field filter-date-error" id="filter-date-error" role="alert"{% if not date_error %} hidden{% endif %}>{{ date_error }}</div>
     <div class="field">
       <label for="f-employee">员工</label>
       <select id="f-employee" name="employee">
@@ -42,59 +93,63 @@
       </select>
     </div>
     <div class="field">
-      <label for="f-partner">合作伙伴</label>
-      <select id="f-partner" name="partner">
+      <label for="f-partner">合作代理</label>
+      <select id="f-partner" name="partner" {% if unassigned %}disabled{% endif %}>
         <option value="">全部</option>
         {% for p in partners %}
           <option value="{{ p }}" {{ 'selected' if p == partner }}>{{ p }}</option>
         {% endfor %}
       </select>
     </div>
-    <div class="field">
-      <label for="f-status">状态</label>
-      <select id="f-status" name="status">
-        <option value="">全部</option>
-        <option value="success" {{ 'selected' if status == 'success' }}>成功</option>
-        <option value="failed" {{ 'selected' if status == 'failed' }}>失败</option>
-      </select>
-    </div>
     <div class="field wide">
-      <label for="f-q">关键词（作者 / 标题 / 模板 / 合作伙伴）</label>
-      <input type="search" id="f-q" name="q" value="{{ q }}" placeholder="输入任意关键词">
+      {# label 只写「关键词」：搜什么放到 placeholder 里说。
+         原来把「（作者 / 标题 / 期刊时间 / 合作代理 / 员工）」写进 label，
+         1024 下字段只剩 ~100px 宽，label 折成三行把整行筛选栏撑到 136px，
+         表格首屏直接少两行。#}
+      <label for="f-q">关键词</label>
+      <input type="search" id="f-q" name="q" value="{{ q }}" placeholder="作者 / 标题 / 期刊时间 / 合作代理 / 员工">
     </div>
     <button class="btn" type="submit" id="filter-submit">筛选</button>
     <a class="btn ghost" href="{{ url_for('web.records') }}">重置</a>
   </div>
 </form>
 
-<div class="card">
+<div class="card record-list">
   {% if rows %}
+    {# 宽表横向滚动的提示。三种场景各自成立：
+       ① 手机上 11 列只剩几列 → 常驻「左右滑动」；
+       ② 桌面端表格真的溢出（ui.js 加 .is-scrollable）→ 显示「滚动」版本；
+       ③ 正常情况下桌面不溢出，整块 display:none 不占位。 #}
+    <div class="scroll-hint" aria-hidden="true">
+      <span class="hint-touch">← 左右滑动查看全部列</span>
+      <span class="hint-desktop">← 表格未显示全，按住 Shift 滚轮或拖动底部滑块可查看右侧列</span>
+    </div>
     <div class="table-wrap">
       <table class="records-table">
         <caption class="sr-only">录用记录列表，点击任意一行展开完整详情</caption>
         <thead>
           <tr>
-            <th scope="col">图片</th><th scope="col">日期</th><th scope="col">提交时间</th>
-            <th scope="col">员工</th><th scope="col">模板</th><th scope="col">合作伙伴</th>
-            <th scope="col">作者</th><th scope="col">标题</th><th scope="col">耗时</th>
-            <th scope="col">状态</th><th scope="col"><span class="sr-only">操作</span></th>
+            <th scope="col">图片</th><th scope="col">工作日期</th><th scope="col" title="重试更新后显示最近入库时间">入库时间</th>
+            <th scope="col">员工</th><th scope="col">所属期刊</th><th scope="col">期刊时间</th><th scope="col">合作代理</th>
+            <th scope="col">作者</th><th scope="col">标题</th><th scope="col">生成耗时</th>
+            <th scope="col"><span class="sr-only">操作</span></th>
           </tr>
         </thead>
         <tbody>
         {% for r in rows %}
-          <tr class="row-click" data-id="{{ r.id }}">
+          <tr class="row-click" id="record-{{ r.id }}" data-id="{{ r.id }}" data-local-time="{{ r.created_at|localtime('%Y-%m-%d %H:%M:%S') }}">
             <td>
               {% if r.thumb_path %}
-                <img class="thumb" loading="lazy" decoding="async" width="46" height="46"
+                <img class="thumb" role="button" tabindex="0" aria-haspopup="dialog" loading="lazy" decoding="async" width="46" height="46"
                      src="{{ url_for('records.get_record_image', record_id=r.id, thumb=1) }}"
-                     data-full="{{ url_for('records.get_record_image', record_id=r.id) }}"
+                     data-full="{{ url_for('records.get_record_image', record_id=r.id, preview=1) }}"
                      data-alt="{{ r.employee_name }} · {{ r.author }}《{{ r.title }}》成品图"
                      alt="预览 {{ r.author }}《{{ r.title }}》">
               {% elif r.image_path %}
                 {# 缩略图生成失败时回退原图，别让有图的记录显示"无图" #}
-                <img class="thumb" loading="lazy" decoding="async" width="46" height="46"
-                     src="{{ url_for('records.get_record_image', record_id=r.id) }}"
-                     data-full="{{ url_for('records.get_record_image', record_id=r.id) }}"
+                <img class="thumb" role="button" tabindex="0" aria-haspopup="dialog" loading="lazy" decoding="async" width="46" height="46"
+                     src="{{ url_for('records.get_record_image', record_id=r.id, preview=1) }}"
+                     data-full="{{ url_for('records.get_record_image', record_id=r.id, preview=1) }}"
                      data-alt="{{ r.employee_name }} · {{ r.author }}《{{ r.title }}》成品图"
                      alt="预览 {{ r.author }}《{{ r.title }}》">
               {% else %}
@@ -102,18 +157,17 @@
               {% endif %}
             </td>
             <td class="num">{{ r.work_date }}</td>
-            <td class="num">{{ r.created_at|localtime }}</td>
-            <td>{{ r.employee_name }}</td>
-            <td>{{ r.template_name }}</td>
-            <td>{{ r.partner_name or '-' }}</td>
-            <td>{{ r.author }}</td>
-            <td class="clip" title="{{ r.title }}">{{ r.title }}</td>
+            <td class="num">{{ r.created_at|localtime }}<br><small>生成：{{ r.generated_at|localtime if r.generated_at else '时间未知' }}</small></td>
+            <td class="clip" title="{{ r.employee_name }}">{{ r.employee_name }}</td>
+            <td class="clip" title="{{ r.journal.name if r.journal else (r.journal_name or '') }}">{{ r.journal.name if r.journal else (r.journal_name or '-') }}</td>
+            <td class="clip" title="{{ r.template_name }}">{{ r.template_name }}</td>
+            <td class="clip" title="{{ r.partner_name or '' }}">{{ r.partner_name or '-' }}</td>
+            <td class="clip" title="{{ r.author }}">{{ r.author }}</td>
+            {# 标题列顺带承接「作者」：≤1365px 时「作者」整列被折起，这里补一行小字，
+               保证窄屏不丢信息；桌面端 .row-author{display:none} 不重复显示 #}
+            <td class="clip" title="{{ r.author }}《{{ r.title }}》">{{ r.title }}{% if r.author %}<div class="row-author">{{ r.author }}</div>{% endif %}<div class="record-context"><span class="record-journal">{{ r.journal.name if r.journal else (r.journal_name or '未填期刊') }}</span><span class="record-partner">{{ r.partner_name or '未填代理' }}</span><span class="record-time">{{ r.template_name or '未填期刊时间' }}</span></div></td>
             {# 耗时 0 与详情面板口径一致显示「-」：0.0s 读起来像"瞬间完成"，其实是没计时 #}
-            <td class="num">{% if r.processing_ms %}{{ (r.processing_ms / 1000)|round(1) }}s{% else %}-{% endif %}</td>
-            <td>
-              <span class="tag {{ 'ok' if r.status == 'success' else 'bad' }}">{{ '成功' if r.status == 'success' else '失败' }}</span>
-              {% if r.error_message %}<div class="clip err-inline" title="{{ r.error_message }}">{{ r.error_message }}</div>{% endif %}
-            </td>
+            <td class="num"{% if r.processing_ms %} title="耗时 {{ '%.1f'|format(r.processing_ms / 1000) }} 秒"{% endif %}>{% if r.processing_ms %}{{ (r.processing_ms / 1000)|round(1) }}s{% else %}-{% endif %}</td>
             <td>
               <button class="row-toggle" type="button" data-toggle-detail
                       aria-expanded="false" aria-controls="detail-{{ r.id }}"
@@ -123,8 +177,16 @@
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
               </button>
               {% if me and me.is_admin %}
-                <button class="btn ghost sm" type="button" data-delete="{{ r.id }}"
-                        aria-label="删除 {{ r.employee_name }} 的这条记录">删除</button>
+                {# 行尾 ⋯ 菜单：10 行 10 个删除按钮视觉噪音大、误触面大，收进菜单 #}
+                <div class="row-menu">
+                  <button class="row-menu-btn" type="button" data-menu-toggle
+                          aria-haspopup="true" aria-expanded="false"
+                          aria-label="更多操作：{{ r.employee_name }} 的这条记录">⋯</button>
+                  <div class="row-menu-pop" role="menu" hidden>
+                    <button type="button" role="menuitem" class="danger-text" data-delete="{{ r.id }}"
+                            aria-label="将 {{ r.employee_name }} 的记录移入回收站">移入回收站</button>
+                  </div>
+                </div>
               {% endif %}
             </td>
           </tr>
@@ -136,43 +198,43 @@
     {% if pages > 1 %}
       <nav class="pager" aria-label="分页">
         {% if page > 1 %}
-          <a href="{{ url_for('web.records', page=page-1, start=start, end=end, **filter_args) }}" rel="prev">上一页</a>
+          <a href="{{ url_for('web.records', page=page-1, period=chosen_period, start=start, end=end, expected=expected, **filter_args) }}" rel="prev">上一页</a>
         {% endif %}
         <span class="cur" aria-current="page">{{ page }} / {{ pages }}</span>
         {% if page < pages %}
-          <a href="{{ url_for('web.records', page=page+1, start=start, end=end, **filter_args) }}" rel="next">下一页</a>
+          <a href="{{ url_for('web.records', page=page+1, period=chosen_period, start=start, end=end, expected=expected, **filter_args) }}" rel="next">下一页</a>
         {% endif %}
-        <span class="info">共 {{ total }} 条</span>
+        <span class="info">共 {{ total }} 条 · 可导出 {{ [total,export_limit]|min }} 条</span>
       </nav>
     {% endif %}
   {% else %}
     <div class="empty">
       <div class="empty-title">没有符合条件的记录</div>
-      <div>{{ start }} ~ {{ end }}{% if employee or partner or status or q %}，且带着当前筛选条件{% endif %}</div>
+      <div>{{ start }} ~ {{ end }}{% if employee or partner or unassigned or status or q or filter_args %}，已应用筛选条件{% endif %}</div>
       <a class="btn ghost" href="{{ url_for('web.records') }}">清除筛选，看近 7 天</a>
     </div>
   {% endif %}
 </div>
 
 {% if deleted_rows %}
-<details class="gone-box">
-  <summary>回收站 · {{ deleted_rows|length }} 条已删除记录{% if deleted_total > deleted_rows|length %}（共 {{ deleted_total }} 条，仅显示当前日期区间内）{% endif %} · 图片文件仍保留</summary>
+<details class="gone-box" id="recycle" {% if 'deleted_page' in request.args %}open{% endif %}>
+  <summary>回收站 · 当前区间 {{ deleted_count }} 条，全库 {{ deleted_total }} 条 · 仅按工作日期筛选</summary>
   <div class="table-wrap">
-    <table>
+    <table class="recycle-table">
       <caption class="sr-only">已删除记录，可恢复</caption>
       <thead>
-        <tr><th scope="col">图片</th><th scope="col">日期</th><th scope="col">删除时间</th>
+        <tr><th scope="col">图片</th><th scope="col">工作日期</th><th scope="col">删除时间</th>
           <th scope="col">员工</th><th scope="col">作者</th><th scope="col">标题</th>
-          <th scope="col">状态</th><th scope="col"><span class="sr-only">操作</span></th></tr>
+          <th scope="col">生成状态</th><th scope="col"><span class="sr-only">操作</span></th></tr>
       </thead>
       <tbody>
         {% for r in deleted_rows %}
           <tr>
             <td>
-              {% if r.thumb_path %}
-                <img class="thumb" loading="lazy" decoding="async" width="46" height="46"
-                     src="{{ url_for('records.get_record_image', record_id=r.id, thumb=1) }}"
-                     data-full="{{ url_for('records.get_record_image', record_id=r.id) }}"
+              {% if r.thumb_path or r.image_path %}
+                <img class="thumb" role="button" tabindex="0" aria-haspopup="dialog" loading="lazy" decoding="async" width="46" height="46"
+                     src="{{ url_for('records.get_record_image', record_id=r.id, thumb=1 if r.thumb_path else none, preview=1 if not r.thumb_path else none) }}"
+                     data-full="{{ url_for('records.get_record_image', record_id=r.id, preview=1) }}"
                      data-alt="{{ r.author }}《{{ r.title }}》成品图"
                      alt="预览 {{ r.author }}《{{ r.title }}》">
               {% else %}
@@ -181,10 +243,9 @@
             </td>
             <td class="num">{{ r.work_date }}</td>
             <td class="num">{{ r.deleted_at|localtime }}</td>
-            <td>{{ r.employee_name }}</td>
-            <td>{{ r.author }}</td>
+            <td class="clip" title="{{ r.employee_name }}">{{ r.employee_name }}</td>
+            <td class="clip" title="{{ r.author }}">{{ r.author }}</td>
             <td class="clip" title="{{ r.title }}">{{ r.title }}</td>
-            <td><span class="tag {{ 'ok' if r.status == 'success' else 'bad' }}">{{ '成功' if r.status == 'success' else '失败' }}</span></td>
             <td>
               {% if me and me.is_admin %}
                 <button class="btn ghost sm" type="button" data-restore="{{ r.id }}"
@@ -196,12 +257,22 @@
       </tbody>
     </table>
   </div>
+  {% if deleted_pages > 1 %}
+  <nav class="pager" aria-label="回收站分页">
+    {% for step, label in [(-1, '上一页'), (1, '下一页')] %}
+      {% if step == 1 %}<span class="cur">第 {{ deleted_page }} / {{ deleted_pages }} 页</span>{% endif %}
+      {% if 1 <= deleted_page + step <= deleted_pages %}
+        <a href="{{ url_for('web.records', start=start, end=end, page=page, period=chosen_period, deleted_page=deleted_page + step, _anchor='recycle', **filter_args) }}">{{ label }}</a>
+      {% endif %}
+    {% endfor %}
+  </nav>
+  {% endif %}
 </details>
 {% elif deleted_total %}
   {# 当前区间没有软删除记录，但库里确实有：不能让人以为回收站是空的 #}
   <div class="gone-hint">
     回收站里还有 {{ deleted_total }} 条已删除记录，只是不在 {{ start }} ~ {{ end }} 这个区间。
-    <a href="{{ url_for('web.records', start='2000-01-01', end=today) }}">切到「全部」区间查看并恢复</a>
+    <a href="{{ url_for('web.records', start='2000-01-01', end=today, deleted_page=1, _anchor='recycle') }}">查看全部日期的回收站</a>
   </div>
 {% endif %}
 
@@ -209,5 +280,7 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="{{ url_for('static',filename='record-filters.js',v=asset_version()) }}"></script>
+<script src="{{ url_for('static', filename='records-detail.js', v=asset_version()) }}"></script>
 <script src="{{ url_for('static', filename='records.js', v=asset_version()) }}"></script>
 {% endblock %}

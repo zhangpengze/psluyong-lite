@@ -11,12 +11,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import logging
 import secrets
 from functools import wraps
 
-from flask import abort, g, jsonify, redirect, request, session, url_for
+from flask import abort, current_app, g, jsonify, redirect, request, session, url_for
 
 from .config import Config
 from .models import AdminUser
@@ -57,8 +58,32 @@ def current_user() -> AdminUser | None:
         user = AdminUser.query.filter_by(id=user_id, is_active=True).first()
         if user is None:
             session.clear()
+        else:
+            sent = session.get("auth_marker")
+            expected = _session_marker(user)
+            if sent and not hmac.compare_digest(
+                str(sent).encode("utf-8"), expected.encode("ascii")
+            ):
+                # 密码已变化：旧 Cookie 即使尚未到期也不能继续使用。
+                session.clear()
+                user = None
+            elif not sent:
+                # 兼容升级前已存在的会话；首次请求后纳入后续改密失效机制。
+                bind_session(user)
     g.user = user
     return user
+
+
+def _session_marker(user: AdminUser) -> str:
+    """由密码哈希派生的会话标记；Cookie 里只放 HMAC 摘要，不暴露哈希本身。"""
+    secret = str(current_app.config.get("SECRET_KEY") or Config.SECRET_KEY).encode()
+    payload = f"{user.id}:{user.password_hash}".encode()
+    return hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+
+
+def bind_session(user: AdminUser) -> None:
+    """把当前会话绑定到账号当前密码；改密后调用可保留本人当前会话。"""
+    session["auth_marker"] = _session_marker(user)
 
 
 def login_required(view):

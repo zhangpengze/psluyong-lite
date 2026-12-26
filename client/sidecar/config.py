@@ -29,11 +29,15 @@ from .config_schema import (  # noqa: F401
     DATA_DIR,
     DEFAULT_TEMPLATE_DIR,
     IMAGE_BUFFER_DIR,
+    MAX_NAME_LEN,
+    MAX_PARTNERS,
     QUEUE_DIR,
     TEMPLATE_CACHE,
     ClientConfig,
     app_data_dir,
     clean_partners,
+    clean_journal_presets,
+    clean_template_catalog,
     template_dir_of,
 )
 from .config_validate import _coerce_config, _normalize_path, sanitize_config_patch  # noqa: F401
@@ -134,8 +138,11 @@ def _build_config(raw: dict) -> ClientConfig:
     cfg = ClientConfig(**values)
     cfg.ps_path = _normalize_path(cfg.ps_path)
     cfg.output_dir = _normalize_path(cfg.output_dir)
+    cfg.backup_dir = _normalize_path(cfg.backup_dir)
     cfg.template_dir = _normalize_path(cfg.template_dir)
     cfg.partners = clean_partners(cfg.partners)
+    cfg.template_catalog = clean_template_catalog(cfg.template_catalog)
+    cfg.journal_presets = clean_journal_presets(cfg.journal_presets)
     return cfg
 
 
@@ -165,8 +172,11 @@ def _refresh_backup_locked() -> None:
 def _save_locked(cfg: ClientConfig) -> None:
     cfg.ps_path = _normalize_path(cfg.ps_path)
     cfg.output_dir = _normalize_path(cfg.output_dir)
+    cfg.backup_dir = _normalize_path(cfg.backup_dir)
     cfg.template_dir = _normalize_path(cfg.template_dir)
     cfg.partners = clean_partners(cfg.partners)
+    cfg.template_catalog = clean_template_catalog(cfg.template_catalog)
+    cfg.journal_presets = clean_journal_presets(cfg.journal_presets)
     CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
     _refresh_backup_locked()
     _write_text_atomic(CONFIG_PATH, json.dumps(cfg.to_dict(), ensure_ascii=False, indent=2))
@@ -219,7 +229,7 @@ def _load_locked_state() -> tuple[ClientConfig, str]:
     if problem:
         # 有坏文件但没可用备份：只能用默认值，但把话说清楚，别让员工
         # 以为"软件还记得我的 Key"
-        _LAST_RECOVERY = f"{_LAST_RECOVERY}；没有可用备份，已重置为默认值，请在设置里重填服务器地址和 API Key"
+        _LAST_RECOVERY = f"{_LAST_RECOVERY}；没有可用备份，已重置为默认值，请在设置里重填服务器地址和连接密钥（API Key）"
     if bak_problem:
         logger.warning("备份同样不可用（%s）", bak_problem)
     _save_locked(cfg)
@@ -248,10 +258,29 @@ def update_config(patch: dict) -> ClientConfig:
         if blocked:
             # 读不到当前内容还硬写 = 拿默认值把员工的 Key 冲掉
             raise ConfigBusyError(blocked)
+        if any(key in patch and patch[key] != getattr(cfg, key) for key in ("employee_name", "server_url")):
+            cfg.last_partner = cfg.last_template_id = ""
         for key, value in patch.items():
             setattr(cfg, key, value)
         _save_locked(cfg)
         return cfg
+
+
+def add_partner(name: str) -> list[str]:
+    """只追加一个预设，避免主窗用过期名单覆盖设置窗的改动。"""
+    name = name.strip()
+    if not name or len(name) > MAX_NAME_LEN or len(name.splitlines()) != 1:
+        raise ValueError(f"请填写一行合作代理名称，最多 {MAX_NAME_LEN} 字")
+    with _SAVE_LOCK:
+        cfg, blocked = _load_locked_state()
+        if blocked:
+            raise ConfigBusyError(blocked)
+        if name not in cfg.partners:
+            if len(cfg.partners) >= MAX_PARTNERS:
+                raise ValueError(f"预设已满 {MAX_PARTNERS} 个，请到设置中整理名单")
+            cfg.partners.append(name)
+            _save_locked(cfg)
+        return cfg.partners
 
 
 def last_recovery() -> str:

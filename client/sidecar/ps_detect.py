@@ -27,7 +27,7 @@ from __future__ import annotations
 import logging
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, Iterable, List, Tuple
 
 logger = logging.getLogger(__name__)
@@ -59,12 +59,19 @@ class PSInstall:
     override_missing：员工手填的路径不存在。这时不假装"没装 PS"——
     会自动识别顶上（生成不该被一个失效的手填值卡住），但把真相带回去，
     让设置页能提示一句"你填的路径已失效"。
+
+    progid：该安装对应的版本专属 COM ProgID（如 Photoshop.Application.180）。
+    多版本共存机器上版本无关 ProgID 的注册可能指向另一版（真实踩坑：
+    CurVer 声明 2024 而 CLSID 仍指向 CS6），连接时用版本专属 ProgID 才稳。
+    installs：本机全部已识别安装（含选中的这个），设置页据此提供版本选择。
     """
 
     path: str = ""
     version: str = ""
     source: str = "none"  # config | app-paths | uninstall | scan | none
     override_missing: bool = False
+    progid: str = ""
+    installs: List[dict] = field(default_factory=list)
 
     @property
     def found(self) -> bool:
@@ -79,6 +86,8 @@ class PSInstall:
             "source_label": describe_source(self.source),
             "found": self.found,
             "override_missing": self.override_missing,
+            "progid": self.progid,
+            "installs": list(self.installs),
         }
 
 
@@ -233,32 +242,158 @@ DEFAULT_COLLECTORS: Tuple[Tuple[str, Collector], ...] = (
 )
 
 
+def _versioned_progids() -> List[Tuple[str, str]]:
+    """注册表里全部版本专属 ProgID -> (progid, exe 路径)。
+
+    不做「版本号 -> 年份」硬编码映射：直接读每个 Photoshop.Application.N 的
+    CLSID\\LocalServer32，拿 Adobe 自己登记的 exe 路径。装了几个版本、
+    绿色版有没有注册，注册表说了算。
+    """
+    try:
+        import winreg
+    except ImportError:  # pragma: no cover - 非 Windows
+        return []
+    out: List[Tuple[str, str]] = []
+    try:
+        root = winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, "")
+    except OSError:
+        return []
+    with root:
+        index = 0
+        while True:
+            try:
+                name = winreg.EnumKey(root, index)
+            except OSError:
+                break
+            index += 1
+            if not re.fullmatch(r"Photoshop\.Application\.\d+", name):
+                continue
+            exe = _local_server_exe(name)
+            if exe and is_photoshop_exe(exe):
+                out.append((name, exe))
+    return out
+
+
+def _local_server_exe(progid: str) -> str:
+    """ProgID -> CLSID -> LocalServer32 的 exe 路径（去掉 /Automation 参数）。"""
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, rf"{progid}\CLSID") as k:
+            clsid = str(winreg.QueryValue(k, None) or "")
+        if not clsid:
+            return ""
+        with winreg.OpenKey(
+            winreg.HKEY_CLASSES_ROOT, rf"CLSID\{clsid}\LocalServer32"
+        ) as k:
+            command = str(winreg.QueryValue(k, None) or "")
+    except OSError:
+        return ""
+    command = command.strip()
+    if command.startswith('"'):
+        end = command.find('"', 1)
+        return command[1:end] if end > 0 else ""
+    # 未加引号时按 /Automation 参数切；路径里有空格但没有参数的登记也认
+    lowered = command.lower()
+    marker = lowered.find(".exe")
+    return command[: marker + 4] if marker >= 0 else command
+
+
+def list_installs(
+    collectors: Iterable[Tuple[str, Collector]] = DEFAULT_COLLECTORS,
+    progid_map: Iterable[Tuple[str, str]] | None = None,
+) -> List[dict]:
+    """本机全部 Photoshop 安装：三路候选 + 版本专属 ProgID 登记，合并去重。
+
+    版本从高到低排；每项带 path/version/progid/label。progid 为空表示
+    该安装没有版本专属 COM 登记（绿色版），无法被"版本选择"钉住。
+    progid_map 可注入（测试不碰真注册表）；None 时读系统注册表。
+    """
+    pairs = list(_versioned_progids() if progid_map is None else progid_map)
+    by_path: dict[str, dict] = {}
+
+    def add(path: str, source: str, progid: str = "") -> None:
+        key = os.path.normcase(os.path.normpath(path))
+        item = by_path.get(key)
+        if item is None:
+            by_path[key] = {
+                "path": path,
+                "version": _file_version(path),
+                "progid": progid,
+                "label": os.path.basename(os.path.dirname(path)),
+                "source": source,
+            }
+        elif progid and not item["progid"]:
+            item["progid"] = progid
+
+    for source, collect in collectors:
+        for path in collect():
+            if path and os.path.exists(path):
+                add(path, source)
+    for progid, path in pairs:
+        if path and os.path.exists(path):
+            add(path, "app-paths", progid)
+    return sorted(by_path.values(), key=lambda i: version_sort_key(i["path"]), reverse=True)
+
+
 def detect_with(
-    collectors: Iterable[Tuple[str, Collector]], explicit: str = ""
+    collectors: Iterable[Tuple[str, Collector]],
+    explicit: str = "",
+    *,
+    installs: List[dict] | None = None,
+    preferred_progid: str = "",
 ) -> PSInstall:
-    """detect_photoshop 的可测版本：候选来源由外部注入（不需要真装 PS）。"""
+    """detect_photoshop 的可测版本：候选来源由外部注入（不需要真装 PS）。
+
+    installs / preferred_progid 供版本选择用：员工钉住某个版本时，
+    在已枚举的安装里按 ProgID 找它；找不到（卸载了/登记没了）回落自动识别，
+    并把 installs 原样带回，设置页能提示"你选的版本已不在本机"。
+    """
+    installs = installs or []
     explicit = (explicit or "").strip().strip('"')
+
+    def attach(result: PSInstall) -> PSInstall:
+        result.installs = installs
+        if result.path:
+            key = os.path.normcase(os.path.normpath(result.path))
+            for item in installs:
+                if os.path.normcase(os.path.normpath(item["path"])) == key:
+                    result.progid = item.get("progid", "")
+                    break
+        return result
+
     if explicit:
         if is_photoshop_exe(explicit) and os.path.exists(explicit):
-            return PSInstall(explicit, _file_version(explicit), "config")
+            return attach(PSInstall(explicit, _file_version(explicit), "config"))
         # 手填的路径不存在：不拿它当结果，但也不装作没事——
         # 自动识别照常顶上，override_missing 让设置页能提醒一句
         for source, collect in collectors:
             best = pick_best(collect())
             if best:
-                return PSInstall(best, _file_version(best), source, override_missing=True)
-        return PSInstall("", "", "none", override_missing=True)
+                return attach(PSInstall(best, _file_version(best), source, override_missing=True))
+        return attach(PSInstall("", "", "none", override_missing=True))
+
+    if preferred_progid:
+        for item in installs:
+            if item.get("progid") == preferred_progid and os.path.exists(item["path"]):
+                return attach(
+                    PSInstall(item["path"], item.get("version", ""), item.get("source", "scan"))
+                )
 
     for source, collect in collectors:
         best = pick_best(collect())
         if best:
-            return PSInstall(best, _file_version(best), source)
-    return PSInstall()
+            return attach(PSInstall(best, _file_version(best), source))
+    return attach(PSInstall())
 
 
-def detect_photoshop(explicit: str = "") -> PSInstall:
-    """识别本机 Photoshop。explicit 是设置里手填的路径，优先以它为准。"""
-    return detect_with(DEFAULT_COLLECTORS, explicit)
+def detect_photoshop(explicit: str = "", preferred_progid: str = "") -> PSInstall:
+    """识别本机 Photoshop。explicit 是手填路径（最优先），
+    preferred_progid 是设置里钉住的版本；都没有就自动挑最高版本。"""
+    return detect_with(
+        DEFAULT_COLLECTORS, explicit,
+        installs=list_installs(), preferred_progid=preferred_progid,
+    )
 
 
 def describe_source(source: str) -> str:

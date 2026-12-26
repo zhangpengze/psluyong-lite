@@ -11,7 +11,7 @@ _STATUS_WORD = {"ok": "正常", "warn": "警告", "bad": "异常", "off": "未�
 
 
 def status_html(s: dict, updated_at: str = "") -> str:
-    """一张卡五行组件：状态点 + 组件名 · 状态 + 右侧真实指标。"""
+    """组件行式状态卡：状态点 + 组件名 · 状态 + 右侧真实指标。"""
     from ..status import SYS_COMPONENTS
 
     rows = []

@@ -11,12 +11,13 @@ import os
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
 from client.sidecar.executor import BusyError, Executor
-from client.sidecar.worker import read_json, run, write_json_atomic
+from client.sidecar.worker import read_json, run, write_json_atomic, write_terminal_if_absent
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -50,6 +51,19 @@ def test_atomic_write_is_readable(tmp_path: Path):
     write_json_atomic(target, {"state": "done"})
     assert read_json(target) == {"state": "done"}
     # 原子写不能留临时文件
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_terminal_state_is_written_only_once_under_concurrency(tmp_path: Path):
+    target = tmp_path / "status.json"
+    payloads = [{"state": "done", "success": True, "index": i} for i in range(12)]
+
+    with ThreadPoolExecutor(max_workers=len(payloads)) as pool:
+        written = list(pool.map(lambda payload: write_terminal_if_absent(target, payload), payloads))
+
+    assert written.count(True) == 1
+    final = read_json(target)
+    assert final in payloads
     assert not list(tmp_path.glob("*.tmp"))
 
 
@@ -119,6 +133,8 @@ def test_executor_reports_uncertain_on_crash(tmp_path: Path):
     assert status["success"] is False
     assert "结果未知" in status["message"]
     assert ex.running_task() is None
+    # 崩溃结论必须持久化；释放任务后再查不能从 uncertain 退化成 unknown。
+    assert ex.status(task_id)["state"] == "uncertain"
 
 
 @WIN_ONLY
@@ -248,6 +264,57 @@ def test_cancel_unknown_task_is_soft_failure(tmp_path: Path):
     assert message
 
 
+def test_cancel_never_overwrites_existing_success(tmp_path: Path):
+    class FakePopen:
+        killed = False
+
+        def kill(self):
+            self.killed = True
+
+    ex = Executor()
+    task_dir = tmp_path / "task"
+    task_dir.mkdir()
+    write_json_atomic(task_dir / "status.json", {"state": "done", "success": True, "image_path": "a.jpg"})
+    proc = FakePopen()
+    ex._held.acquire()
+    ex._tasks["task"] = {"popen": proc, "dir": task_dir, "started": time.monotonic()}
+    ex._current_task_id = "task"
+
+    ok, message = ex.cancel("task")
+
+    assert ok is True
+    assert "已经结束" in message
+    assert proc.killed is False
+    assert read_json(task_dir / "status.json")["state"] == "done"
+    assert ex.running_task() is None
+
+
+def test_timeout_never_overwrites_existing_success(tmp_path: Path):
+    class FakePopen:
+        killed = False
+
+        def kill(self):
+            self.killed = True
+
+    ex = Executor()
+    task_dir = tmp_path / "task"
+    task_dir.mkdir()
+    write_json_atomic(task_dir / "status.json", {"state": "done", "success": True, "image_path": "a.jpg"})
+    proc = FakePopen()
+    ex._held.acquire()
+    task = {"popen": proc, "dir": task_dir, "started": time.monotonic() - 999}
+    ex._tasks["task"] = task
+    ex._current_task_id = "task"
+
+    status = ex._abort_timeout("task", task)
+
+    assert status["state"] == "done"
+    assert status["success"] is True
+    assert proc.killed is False
+    assert read_json(task_dir / "status.json")["state"] == "done"
+    assert ex.running_task() is None
+
+
 def test_cancel_then_start_again(tmp_path: Path):
     """取消之后必须能立刻再开一个任务，否则员工就卡死了"""
     ex = Executor()
@@ -303,7 +370,7 @@ def test_should_abort_只看总耗时():
 
 def test_timeout_final_绝不报成功():
     """图有可能已经导出来了，只是 PS 卡在收尾——所以只能判"结果未知"，
-    并且文案必须让员工自己去输出目录看一眼"""
+    并且文案必须让员工自己去成品保存目录看一眼"""
     from client.sidecar.executor import timeout_final
 
     final = timeout_final(300_000)
@@ -311,7 +378,7 @@ def test_timeout_final_绝不报成功():
     assert final["state"] == "timeout"
     assert final["success"] is False
     assert final["image_path"] == ""
-    assert "输出目录" in final["message"]
+    assert "成品保存目录" in final["message"]
     assert final["duration_ms"] == 300_000
     assert any("暂存盘" in w for w in final["warnings"]), "要提醒文档越叠越多这件事"
 
@@ -349,7 +416,7 @@ def test_status_aborts_when_hard_timeout(tmp_path: Path):
         assert status["finished"] is True
         assert status["state"] == "timeout"
         assert status["success"] is False
-        assert "输出目录" in status["message"]
+        assert "成品保存目录" in status["message"]
         assert proc.wait(timeout=10) is not None, "worker 必须真的被杀掉"
         assert ex.running_task() is None, "锁必须放掉，否则下一次生成永远 409"
         # 终态要落盘：客户端可能已经关了，下次启动要能读出同一份结论
@@ -424,6 +491,38 @@ def test_sweep_leaves_fresh_task_alone(tmp_path: Path):
     finally:
         proc.kill()
         proc.wait(timeout=10)
+
+
+def test_late_release_does_not_unlock_the_next_task(tmp_path: Path):
+    """旧任务的迟到收尾不能放掉新任务正持有的锁。
+
+    真实路径：任务 A 出终态 -> 轮询放锁 -> 员工立刻点第二次生成（任务 B
+    正在驱动 PS）-> reaper 这一拍又对 A 走一次收尾。无条件 release 时放掉
+    的是 B 的锁，第三次点击就能启动 C，两个 worker 同时驱动 Photoshop 的
+    COM，成品互相串改。
+    """
+    ex = Executor()
+    first, first_proc = _stuck_task(ex, tmp_path)
+    second_proc = None
+    try:
+        write_json_atomic(ex._tasks[first]["dir"] / "status.json", {"state": "done", "success": True})
+        assert ex.status(first)["finished"] is True
+
+        second, second_proc = _stuck_task(ex, tmp_path)
+        assert ex.running_task() == second
+
+        ex._release(first)  # reaper / 迟到的取消对旧任务再收一次尾
+
+        assert ex.running_task() == second, "新任务仍在跑，状态不能被旧任务清掉"
+        with pytest.raises(BusyError):
+            ex.start(_make_params(tmp_path))
+        assert second_proc.poll() is None
+    finally:
+        first_proc.kill()
+        first_proc.wait(timeout=10)
+        if second_proc is not None:
+            second_proc.kill()
+            second_proc.wait(timeout=10)
 
 
 def test_worker_is_told_to_watch_the_sidecar_not_tauri(tmp_path: Path, monkeypatch):

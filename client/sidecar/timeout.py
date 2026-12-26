@@ -27,7 +27,7 @@ def should_abort(elapsed_s: float, limit_s: float = HARD_TIMEOUT_S) -> bool:
 
 def timeout_final(elapsed_ms: int, limit_s: float = HARD_TIMEOUT_S) -> dict:
     """超时终态。success 一律 False：图有可能已经导出来了，只是 PS 卡在收尾，
-    所以文案必须让员工自己去输出目录看一眼，绝不能报成功。"""
+    所以文案必须让员工自己去成品保存目录看一眼，绝不能报成功。"""
     minutes = int(round(limit_s / 60))
     return {
         "state": "timeout",
@@ -35,13 +35,14 @@ def timeout_final(elapsed_ms: int, limit_s: float = HARD_TIMEOUT_S) -> dict:
         "image_path": "",
         "message": (
             f"等了 {minutes} 分钟还没结束，已中止（Photoshop 可能卡在对话框或大模板上）。"
-            "请到输出目录确认这次有没有生成图片，再决定要不要重试。"
+            "请到成品保存目录确认这次有没有生成图片，再决定要不要重试。"
         ),
         "warnings": [
             "生成被强制中止：Photoshop 里可能留下这个模板的未保存文档，"
             "关掉它再重试，否则文档会越叠越多、最终报暂存盘不足。"
         ],
         "duration_ms": elapsed_ms,
+        "error_code": "CLIENT.TIMEOUT",
     }
 
 
@@ -56,7 +57,8 @@ def crash_final(code, elapsed_ms: int = 0) -> dict:
         "state": "uncertain",
         "success": False,
         "image_path": "",
-        "message": "生成过程异常中断，结果未知。请到输出目录确认图片是否已生成，" f"然后重试（退出码 {code}）。",
+        "message": "生成过程异常中断，结果未知。请到成品保存目录确认图片是否已生成，" f"然后重试（退出码 {code}）。",
         "warnings": [],
         "duration_ms": elapsed_ms,
+        "error_code": "CLIENT.RESULT_UNKNOWN",
     }

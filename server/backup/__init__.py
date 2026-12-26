@@ -5,6 +5,7 @@
     python -m server.backup --list          # 列出现有备份
     python -m server.backup --restore <文件>            # 恢复（自动先备份当前库）
     python -m server.backup --restore <文件> --rehearse # 彩排：只校验不动真库
+    python -m server.backup --rehearse-latest          # 隔离目录真实恢复最新备份
 
 按子功能拆分（单文件 ≤300 行门禁）：
     store.py   SQLite 在线热备 / 完整性校验 / 保留 N 份 / 恢复留档
@@ -23,6 +24,7 @@ from .store import (
     create_backup,
     db_file_path,
     list_backups,
+    rehearse_backup,
     restore_backup,
 )
 
@@ -34,5 +36,6 @@ __all__ = [
     "list_backups",
     "main",
     "mirror_images",
+    "rehearse_backup",
     "restore_backup",
 ]

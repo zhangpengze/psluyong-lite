@@ -1,4 +1,4 @@
-/* 轻量 toast：替代原生 alert，供删除/恢复/重推/复制等异步结果反馈 */
+/* 轻量 toast：替代原生 alert，供删除、恢复、归档与复制等异步结果反馈 */
 (function () {
   'use strict';
 

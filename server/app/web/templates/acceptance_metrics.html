@@ -1,0 +1,91 @@
+{% macro heading(label, path) %}
+  <h2 class="ac-label">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="{{ path }}"/></svg>{{ label }}
+  </h2>
+{% endmacro %}
+
+{% macro ranking(label, path, items, count, unit, journal=false) %}
+  <article class="ac-metric" aria-label="{{ label }}" data-value="{{ count }}">
+    <div class="ac-rank-head">
+      {{ heading(label, path) }}
+      <span title="{{ '期刊数量，按已填写的所属期刊去重' if journal else '有投稿的合作代理总数，已合并别名，不含未填代理' }}">共 <span class="ac-value">{{ '{:,}'.format(count) }}<small>{{ unit }}</small></span></span>
+    </div>
+    {% if items %}
+    <ol class="ac-leaders">
+      {% for item in items %}
+      {% set name,title = (none,item.name) if journal else (item.name,none) %}
+      <li value="{{ item.rank }}">
+        <a class="ac-rank-link" href="{{ records(name,title,item.total,item.scoped) }}" aria-haspopup="dialog"
+           title="{{ item.name }} · {{ item.total }} 个 · 占比 {{ '{:.1%}'.format(item.total/total) }}，查看投稿明细"
+           aria-label="第 {{ item.rank }} 名，{{ item.name }}，{{ item.total }} 个，查看投稿明细">
+          <span class="ac-place">{{ item.rank }}</span>
+          <span class="ac-rank-name">{{ item.name }}</span>
+          <i aria-hidden="true"><span style="width:{{ 100*item.total/items[0].total }}%"></span></i>
+          <b>{{ '{:,}'.format(item.total) }} 个</b>
+          {% if enhanced %}<small>{{ '{:.1%}'.format(item.total/total) }}</small>{% endif %}
+        </a>
+      </li>
+      {% endfor %}
+    </ol>
+    {% else %}
+    <div class="ac-rank-empty">
+      {% if total %}{{ '未填写所属期刊' if journal else '未填写合作代理' }}
+      {% elif keyword %}暂无匹配投稿
+      {% else %}本期暂无投稿{% endif %}
+    </div>
+    {% endif %}
+  </article>
+{% endmacro %}
+
+{% set enhanced = not first_use and not insight.reason %}
+{% if enhanced %}{% include "overview_insights.html" %}{% elif insight.reason %}
+<div class="ac-note">{{ insight.reason }}</div>
+{% endif %}
+{% if not enhanced %}
+<div class="oi-head ac-board ac-empty-overview">
+  {% for title,value,unit,detail in [
+    ('投稿总量', total, '个', '暂无对照数据'),
+    ('合作代理', partners, '家', '本期暂无投稿'),
+    ('投稿期刊', stats.current.templates, '种', '本期暂无投稿'),
+    ('新增代理', 0, '家', '暂无新增')
+  ] %}
+  <div>
+    <span>{{ title }}</span>
+    <div><strong>{{ '{:,}'.format(value) }}</strong> {{ unit }}</div>
+    <small>{{ detail }}</small>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+<section class="ac-metrics" aria-label="本期概览"{% if not enhanced %} data-legacy-empty="true"{% endif %}>
+  {% if not enhanced %}
+  <article class="ac-metric" aria-label="投稿总量" data-value="{{ total }}"
+           title="按工作日期统计已入库、未删除的成功投稿，包含未填名称的记录">
+    {{ heading('投稿总量','M14 3H5v18h14V8l-5-5v5h5M8 14l3 3 5-6') }}
+    <div class="ac-value">
+      {{ '{:,}'.format(total) }}<small>个</small>
+    </div>
+    <div class="ac-compare" title="对照日期 {{ stats.prior_start }} 至 {{ stats.prior_end }}">
+      {% if ongoing %}
+        {{ '昨日全天' if start==end else '上期完整区间' }} {{ '{:,}'.format(stats.prior.success) }} 个
+      {% elif not stats.prior.success %}{{ '前一日' if start==end else '上期' }}暂无投稿
+      {% else %}
+        {% set delta = total - stats.prior.success %}
+        {{ '较前一日' if start==end else '较上期' }}
+        {% if delta %}<b class="{{ 'ac-rise' if delta>0 else 'ac-fall' }}">{{ '↑' if delta>0 else '↓' }} {{ delta|abs }} 个</b>
+        {% else %}持平{% endif %}
+      {% endif %}
+    </div>
+    {% if stats.series|sum(attribute='success') %}
+    <a class="ac-spark-link" href="{{ home(analysis=1,page=page if page>1 else none,_anchor='ac-analysis') }}"
+       title="{{ stats.series[0].day }} 至 {{ end }}，查看每日投稿次数">
+      {{ '近 7 天' if start==end else '本期' }}趋势
+      <svg class="ac-spark" data-metric="success" viewBox="0 0 110 36" preserveAspectRatio="none" aria-hidden="true"></svg>
+    </a>
+    {% endif %}
+  </article>
+  {% endif %}
+  {{ ranking('合作代理排名','M3 21V5l11-2v18M14 9h7v12M1 21h22M7 9h3M7 13h3M7 17h3',leaders if enhanced else leaders[:3],partners,'家') }}
+  {{ ranking('热门期刊','M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',hot_journals if enhanced else hot_journals[:3],stats.current.templates,'种',true) }}
+</section>
+

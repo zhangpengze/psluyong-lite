@@ -65,7 +65,7 @@ def create_sidecar() -> Flask:
 
     register_security(app)  # 钩子先挂（保持原注册顺序：413/CORS/跨站写/预检）
     register_status_routes(app, executor, _client_lazy)
-    register_template_routes(app)
+    register_template_routes(app, _client_lazy)
     register_export_routes(app, executor, _client_lazy)
     register_history_routes(app, _client_lazy)
     register_shell_routes(app, _client_lazy)
@@ -114,7 +114,8 @@ def serve(app: Flask, port: int) -> None:
 
     try:
         # 只绑回环：局域网内其他机器不应能调用本机 PS
-        app.run(host="127.0.0.1", port=port, threaded=True, use_reloader=False)
+        # 客户端不读取服务端 .env，否则 worker 会继承 TZ 等设置，导致 Windows 日志时间偏移。
+        app.run(host="127.0.0.1", port=port, threaded=True, use_reloader=False, load_dotenv=False)
     except OSError as e:
         # 探针到 app.run 之间被抢走（TOCTOU）：同样要留下痕迹
         logger.error("sidecar 启动失败：端口 %s 绑不上（%s）", port, e)
@@ -122,6 +123,12 @@ def serve(app: Flask, port: int) -> None:
 
 
 def main() -> None:
+    if "--probe-ps" in sys.argv:
+        from .environment import probe_com
+
+        idx = sys.argv.index("--probe-ps")
+        progid = sys.argv[idx + 1] if len(sys.argv) > idx + 1 else ""
+        raise SystemExit(probe_com(progid))
     # PyInstaller 打包后 worker 由同一个 exe 以 --run-worker 方式拉起
     if "--run-worker" in sys.argv:
         idx = sys.argv.index("--run-worker")
@@ -133,6 +140,9 @@ def main() -> None:
     _attach_file_logger("sidecar.log")
     port = int(os.getenv("SIDECAR_PORT", "8765"))
     app = create_sidecar()
+    from . import sync_status
+
+    sync_status.start(_client)
     # 结算不在请求里做完：员工关窗/断线/退出软件时没人来轮询，
     # 上一次跑完的任务就永远报不进服务器。这里先做一次启动对账，
     # 之后每 15 秒兜底扫一遍（两条路都走同一个幂等函数）。

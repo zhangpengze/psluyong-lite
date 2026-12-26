@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+{% set active = 'generation_issues' %}
+{% block title %}生成异常{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>生成异常</h1>
+    <div class="sub">用于定位软件、环境与模板问题；这里的记录不计入投稿成果统计。</div>
+  </div>
+</div>
+
+<div class="kpi-row period-kpis mb-14">
+  <div class="kpi"><div class="label">问题类型</div><div class="value">{{ fault_groups|length }}</div></div>
+  <div class="kpi"><div class="label">异常次数</div><div class="value">{{ fault_groups|sum(attribute='occurrences') }}</div></div>
+  <div class="kpi"><div class="label">当前事件</div><div class="value">{{ events|length }}</div></div>
+  <div class="kpi"><div class="label">重试后恢复</div><div class="value">{{ recovery.recovered }}</div><div class="hint">共 {{ recovery.jobs }} 个任务 · {{ recovery.unresolved }} 个未恢复</div></div>
+</div>
+
+<section class="card mb-14">
+  <h2>问题分组</h2>
+  {% if fault_groups %}
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>错误码</th><th>阶段</th><th>次数</th><th>最近发生</th><th>说明</th><th>状态</th></tr></thead>
+      <tbody>
+      {% for item in fault_groups %}
+      <tr>
+        <td class="mono">{{ item.error_code }}</td>
+        <td title="{{ item.phase }}">{{ phase_labels.get(item.phase, item.phase) }}</td>
+        <td class="num">{{ item.occurrences }}</td>
+        <td class="num">{{ item.last_seen|localtime('%m-%d %H:%M') }}</td>
+        <td>{{ item.message or '-' }}</td>
+        <td>
+          <form class="generation-issue-status" method="post" action="{{ url_for('web.generation_issue_status', issue_key=item.issue_key) }}">
+            <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+            <input type="hidden" name="outcome" value="{{ outcome }}">
+            <input type="hidden" name="code" value="{{ code }}">
+            <select name="status" aria-label="问题状态">
+              {% for value,label in [('open','待分析'),('triaged','已定位'),('fixed','已修复待验证'),('ignored','暂不处理')] %}
+              <option value="{{ value }}" {% if item.status == value %}selected{% endif %}>{{ label }}</option>
+              {% endfor %}
+            </select>
+            <button class="btn ghost sm" type="submit">更新</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="empty"><div class="empty-title">暂无生成异常</div><div>客户端发生异常并上报后，会在这里按错误码归组。</div></div>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2 class="generation-events-heading">最近生成事件
+    <form class="generation-filters" method="get">
+      <select name="outcome" aria-label="结果筛选">
+        {% for value,label in [('','全部结果'),('faulted','失败'),('interrupted','结果未知'),('rejected','已拒绝'),('cancelled','已取消'),('succeeded','成功')] %}
+        <option value="{{ value }}" {% if outcome == value %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+      <input type="search" name="code" value="{{ code }}" placeholder="错误码" aria-label="错误码筛选">
+      <button class="btn ghost sm" type="submit">筛选</button>
+    </form>
+  </h2>
+  {% if events %}
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>发生时间</th><th>结果</th><th>阶段</th><th>错误码</th><th>员工</th><th>设备</th><th>期刊 / 代理</th><th>耗时</th><th>投稿</th></tr></thead>
+      <tbody>
+      {% for event in events %}
+      <tr>
+        <td class="num">{{ event.started_at|localtime('%m-%d %H:%M') }}</td>
+        <td><span class="tag {{ 'ok' if event.outcome == 'succeeded' else 'bad' if event.outcome in ('faulted','rejected') else 'warn' }}"
+                  title="{{ event.outcome }}">{{ outcome_labels.get(event.outcome, event.outcome) }}</span></td>
+        <td title="{{ event.phase }}">{{ phase_labels.get(event.phase, event.phase) }}</td>
+        <td class="mono">{{ event.error_code }}</td>
+        <td>{{ event.employee_name }}</td>
+        <td>{{ event.machine }}</td>
+        <td>{{ event.template_name or '-' }}{% if event.partner_name %} · {{ event.partner_name }}{% endif %}</td>
+        <td class="num">{{ event.duration_ms }} ms</td>
+        <td>{% if event.record_id %}<a href="{{ url_for('web.records', record_id=event.record_id) }}">#{{ event.record_id }}</a>{% else %}-{% endif %}</td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="empty"><div class="empty-title">暂无运行记录</div></div>
+  {% endif %}
+</section>
+{% endblock %}

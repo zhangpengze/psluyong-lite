@@ -113,12 +113,15 @@ def _install_main(monkeypatch, report):
 
 
 def _report(rows):
+    unknown_rows = [r for r in rows if r["status"] == pf.UNKNOWN]
     return {
         "rows": rows,
         "manual": [],
         "passed": sum(1 for r in rows if r["status"] == pf.PASS),
         "failed": sum(1 for r in rows if r["status"] == pf.FAIL),
         "todo": sum(1 for r in rows if r["status"] == pf.TODO),
+        "unknown": len(unknown_rows),
+        "unknown_items": [r["item"] for r in unknown_rows],
     }
 
 
@@ -148,6 +151,86 @@ def test_todo_alone_does_not_block_the_gate(monkeypatch):
         ]),
     )
     assert pf.main([]) == 0
+
+
+# ---------- UNKNOWN 与退出码（复审遗留缺口）----------
+#
+# 为什么要单独立这两条：UNKNOWN 是 2026-12 新增的第四态，初衷是"验不了就不冒充
+# PASS"。但如果它单独计数、却不影响退出码，CI 只看 $? 就会以 0 静默放行——
+# 而 POSIX 首次部署恰好会让"图片第二份"（本项目最大单点）落进 UNKNOWN。
+# 那等于新增了一个状态却没人被迫看见它。
+
+
+def test_unknown_alone_does_not_block_by_default(monkeypatch, capsys):
+    """默认语义不变：有 UNKNOWN 无 FAIL 时退出码仍为 0（不破坏既有 CI / 本地习惯）"""
+    _install_main(
+        monkeypatch,
+        _report([
+            pf._row("a", pf.PASS, "ok", ""),
+            pf._row("图片第二份", pf.UNKNOWN, "拿不到设备号", "重建图片目录后再跑"),
+        ]),
+    )
+    assert pf.main([]) == 0
+
+
+def test_unknown_alone_exits_one_under_strict(monkeypatch):
+    """--strict：UNKNOWN 也拦，退出码 1。上线前置闸门必须用这个"""
+    _install_main(
+        monkeypatch,
+        _report([
+            pf._row("a", pf.PASS, "ok", ""),
+            pf._row("图片第二份", pf.UNKNOWN, "拿不到设备号", "重建图片目录后再跑"),
+        ]),
+    )
+    assert pf.main(["--strict"]) == 1
+
+
+def test_unknown_is_listed_loudly_in_table_output(monkeypatch, capsys):
+    """默认不拦就必须在输出里点名：只报一个数字，谁都会当它不存在"""
+    _install_main(
+        monkeypatch,
+        _report([
+            pf._row("a", pf.PASS, "ok", ""),
+            pf._row("图片第二份", pf.UNKNOWN, "拿不到设备号", "重建图片目录后再跑"),
+        ]),
+    )
+    capsys.readouterr()
+    pf.main([])
+    out = capsys.readouterr().out
+    assert "无法确认" in out
+    # 必须能看见是哪一项，不能只有一个总数
+    assert "图片第二份" in out
+    assert "--strict" in out
+
+
+def test_unknown_appears_in_json_so_ci_can_parse_it(monkeypatch, capsys):
+    """CI 侧的推荐做法是解析 JSON 而不是只看退出码，所以字段必须存在且带名字"""
+    _install_main(
+        monkeypatch,
+        _report([
+            pf._row("a", pf.PASS, "ok", ""),
+            pf._row("图片第二份", pf.UNKNOWN, "拿不到设备号", ""),
+        ]),
+    )
+    capsys.readouterr()
+    assert pf.main(["--json"]) == 0
+    body = json.loads(capsys.readouterr().out)
+    assert body["unknown"] == 1
+    assert body["unknown_items"] == ["图片第二份"]
+    assert body["failed"] == 0
+
+
+def test_fail_and_unknown_together_exit_one_even_without_strict(monkeypatch):
+    """FAIL 本来就拦；别让 --strict 的分支把 FAIL 的判断覆盖掉"""
+    _install_main(
+        monkeypatch,
+        _report([
+            pf._row("a", pf.FAIL, "坏了", "修它"),
+            pf._row("图片第二份", pf.UNKNOWN, "拿不到设备号", ""),
+        ]),
+    )
+    assert pf.main([]) == 1
+    assert pf.main(["--strict"]) == 1
 
 
 def test_app_context_failure_exits_two(monkeypatch, capsys):
@@ -320,11 +403,15 @@ def test_mirror_on_same_drive_is_only_todo(monkeypatch, tmp_path):
     monkeypatch.setattr(Config, "IMAGES_MIRROR_DIR", str(target))
     monkeypatch.setattr("server.app.config.IMAGES_DIR", tmp_path / "images")
     status, detail, hint = pf.check_mirror_dir()
-    if target.drive:  # Windows 才有盘符，POSIX 上这条判据本就不适用
+    if target.drive:  # Windows 才有盘符
         assert status == pf.TODO
         assert "同一分区" in detail
     else:
-        assert status == pf.PASS
+        # POSIX 下无盘符概念，只能看设备号；这里 IMAGES_DIR 不存在 → 拿不到 st_dev，
+        # 无法判定是否异盘，不允许返回 PASS 伪证据（旧实现用 path.drive 恒空串比相等，
+        # 于是永远 PASS——那正是 P1-1 要消灭的假结论）。
+        assert status in (pf.TODO, pf.UNKNOWN)
+        assert status != pf.PASS
 
 
 def test_mirror_on_other_drive_passes(monkeypatch, tmp_path):
@@ -333,10 +420,40 @@ def test_mirror_on_other_drive_passes(monkeypatch, tmp_path):
     target = tmp_path / "mirror"
     target.mkdir()
     monkeypatch.setattr(Config, "IMAGES_MIRROR_DIR", str(target))
-    other = "Z:" if target.drive.lower() != "z:" else "Y:"
-    monkeypatch.setattr("server.app.config.IMAGES_DIR", Path(f"{other}/images"))
-    status, _, _ = pf.check_mirror_dir()
-    assert status == pf.PASS
+    if target.drive:  # Windows：盘符是权威依据
+        other = "Z:" if target.drive.lower() != "z:" else "Y:"
+        monkeypatch.setattr("server.app.config.IMAGES_DIR", Path(f"{other}/images"))
+        status, _, _ = pf.check_mirror_dir()
+        assert status == pf.PASS
+    else:
+        # POSIX：`Z:` 不是盘符，那个路径也不存在，拿不到 st_dev → 只能 UNKNOWN。
+        # 断言 PASS 等于要求脚本"凭空证明"两个目录不同盘。
+        monkeypatch.setattr("server.app.config.IMAGES_DIR", Path("/nonexistent-images"))
+        assert pf.check_mirror_dir()[0] == pf.UNKNOWN
+
+
+@pytest.mark.skipif(
+    __import__("os").name == "nt", reason="盘符在 Windows 上才是权威依据，此例验的是 POSIX 的 st_dev"
+)
+def test_mirror_same_filesystem_is_todo_on_posix(monkeypatch, tmp_path):
+    """POSIX 真判据：两个都存在且 st_dev 相同 → TODO（不能 PASS）。"""
+    from server.app.config import Config
+
+    images = tmp_path / "images"
+    images.mkdir()
+    target = tmp_path / "mirror"
+    target.mkdir()
+    monkeypatch.setattr(Config, "IMAGES_MIRROR_DIR", str(target))
+    monkeypatch.setattr("server.app.config.IMAGES_DIR", images)
+    status, detail, _ = pf.check_mirror_dir()
+    assert status == pf.TODO
+    assert "st_dev" in detail
+
+
+def test_same_filesystem_returns_none_for_missing_path(tmp_path):
+    """无法判定必须是 None，不能是 False（False 会被当成"确认异盘"直接 PASS）。"""
+    assert pf.same_filesystem(tmp_path, tmp_path / "gone") is None
+    assert pf.same_filesystem(tmp_path, tmp_path) is True
 
 
 # ---------- 图片目录 ----------

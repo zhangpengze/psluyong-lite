@@ -81,6 +81,12 @@ def test_bypass_dict_actually_beats_env_for_requests(monkeypatch):
     直接问 requests 自己：给了 proxies={"http": None} 时，它算出来的代理应该是空的，
     而不是从环境变量补一个回来。
     """
+    # 清掉机器自带的 NO_PROXY：本机若把 192.168.1.10 配进了 NO_PROXY，
+    # requests 会先按“免代理”返回空字典，环境代理根本没机会参与。
+    # 这个用例要验证的是“没有 NO_PROXY 时，requests 确实会从环境补代理”，
+    # 所以必须把两边的环境都明确控制住，不能把本机网络配置测出来。
+    for key in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:54392")
     monkeypatch.setenv("http_proxy", "http://127.0.0.1:54392")
     session = requests.Session()

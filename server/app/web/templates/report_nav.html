@@ -1,0 +1,6 @@
+<nav class="quick-ranges rp-nav" aria-label="报表周期">
+  {% for key,title in [('day','日报'),('week','周报'),('month','月报'),('custom','自定义'),('history','历史报表')] %}
+    <a class="chip {{ 'active' if kind == key }}" {% if kind == key %}aria-current="page"{% endif %}
+       href="{{ url_for('web.reports') if key=='day' else url_for('periods.history') if key=='history' else url_for('periods.view', kind=key) }}">{{ title }}</a>
+  {% endfor %}
+</nav>

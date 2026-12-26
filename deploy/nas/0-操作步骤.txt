@@ -4,23 +4,28 @@ psluyong-lite → 绿联 DH4300 Plus（ARM64）部署
 包内文件
 --------
 0-操作步骤.txt        本文档
-Dockerfile            构建镜像用（第一行是 FROM python:3.11-slim）
-docker-compose.yml    编排（第一行是 services:）
-.env                  全部配置已填好（隐藏文件，需要开"显示隐藏文件"才看得见）
-                      ※ 出厂包（--no-env 打的包）里没有 .env，包内是 .env.example，
-                        按第一节 0 建 .env 后再往下走
-.dockerignore         让 data/ 不进构建上下文
-requirements.txt      Python 依赖
-server/  bot/  core/  源码（共 41 个文件）
-data/                 现有数据：app.db + 190 张成品图 + 日报
+Dockerfile、docker-compose.yml、.dockerignore、requirements.txt、server/、bot/、core/、scripts/
+.env.example          配置模板，默认不含 .env
+数据                  默认带本机 server/data 下的数据库、图片、日报和备份（如有），请勿公开分享。
 
-0. 出厂包先建 .env（只有 --no-env 的包需要）
-------------------------------------------------
-cp .env.example .env    （文件管理里复制并重命名即可，注意别存成 .env.txt）
+0. 解压后配置 .env
+------------------
+首次部署：复制 .env.example 为 .env，注意别存成 .env.txt。
+带 .env 的包请核对已有配置，不要覆盖。升级请先备份，使用 --code-only 包，保留 NAS 的 .env 和 data/。
 必填三项：SECRET_KEY / API_KEY / ADMIN_PASSWORD
     python -c "import secrets;print(secrets.token_urlsafe(48))"   # 生成 SECRET_KEY
     python -c "import secrets;print(secrets.token_urlsafe(32))"   # 生成 API_KEY
-日报默认只生成存档、不外发；需要外发时另接推送通道（见 .env.example「日报推送」）。
+复制模板后必须启用一行 PSLUYONG_IMAGE_TAG（.env.example 里故意注释掉了）
+    这行是 docker-compose.yml 的**必填项**：不设时 compose 会直接报
+    “必须设置 PSLUYONG_IMAGE_TAG …” 并拒绝启动（故意的：以前回落到 latest，
+    而流水线只推版本号，pull 必然 manifest unknown，容易被误判成“镜像没发出来”）。
+    按你走哪条路二选一：
+      自建镜像（docker compose up -d --build）：PSLUYONG_IMAGE_TAG=local
+      流水线镜像（docker compose pull  &&  up -d）：填版本号或 sha
+        PSLUYONG_IMAGE_TAG=1.2.0         （回滚填旧版本号或 sha-xxxxxxx）
+        PSLUYONG_IMAGE=ghcr.io/<owner>/psluyong-lite
+    ※ 只有 --include-env 生成的 .env 已填 local。流水线版本号不带 v，镜像名以实际仓库为准。
+群推送功能已彻底删除（含代码）。定时生成、归档、系统状态与报表只在网站后台展示。
 不建 .env 就启动会报「env file .env not found」或「环境变量 SECRET_KEY 未设置」——
 这是预期行为，先把 .env 建好。
 
@@ -31,10 +36,12 @@ cp .env.example .env    （文件管理里复制并重命名即可，注意别�
 3. 右键 zip → 解压到当前目录
 4. 解压后必须满足：
    - docker/psluyong-lite/ 第一层直接看到 docker-compose.yml、Dockerfile
-   - 第一层有 server/ bot/ core/ data/ 四个文件夹
+   - 第一层有 server/ bot/ core/ scripts/ 四个文件夹
    - 没有 psluyong-lite/psluyong-lite-nas/... 这种多套一层
-5. 文件管理右上角勾选「显示隐藏文件」，确认 .env（出厂包为 .env.example）
+5. 文件管理右上角勾选「显示隐藏文件」，确认 .env（默认包为 .env.example）
    和 .dockerignore 在
+
+6. 启动前在项目目录执行 mkdir -p data，确认 UID/GID 1000 可读写 data/（见第六节）。
 
 二、建项目
 ----------
@@ -50,20 +57,43 @@ UGOS「Docker」→「项目」→「创建」
 
 三、验证
 --------
-http://NAS的IP:8080/health/ready     返回 ok
+http://NAS的IP:8080/health/ready     返回 HTTP 200 且 JSON 的 ok 为 true
 http://NAS的IP:8080/                 账号 admin，密码见 .env 的 ADMIN_PASSWORD
                                    （首次登录后请立刻改掉）
 
-四、验收日报推送
+正式验收前：在 docker-compose.yml 中启用 /app/mirror 对应的卷，宿主路径指向已建好、
+UID 1000 可写的另一块盘或存储池。在 .env 设置 IMAGES_MIRROR_DIR=/app/mirror 后
+重新创建容器。只填变量不挂卷会把镜像写进容器，重建后丢失。
+首次部署还需手动生成一份数据库备份，再执行自检（未配置图片镜像或没有备份都会失败）：
+docker compose exec server python -m server.backup
+docker compose exec server python -m server.backup --mirror-images
+docker compose exec server python scripts/preflight_check.py --base-url http://127.0.0.1:8080
+
+   输出四种结果，含义不同：
+     通过      机器验过，确实如此
+     不通过    机器验过，确实不行——退出码 1，必须修
+     需人工    机器判不了（比如调度器要在运行中的进程里看），照着勾
+     无法确认  机器验不了这一项，退出码默认仍为 0
+
+   ※ 看到「无法确认」一定要看清楚是哪一项：首次部署时图片目录还没建，
+     “图片第二份”会落在这里（拿不到设备号，判不了是否异盘）。那恰恰是
+     本项目最大的单点风险（图片只有一份、盘坏全没）。出过第一张图后
+     再跑一次；要让它也拦住上线，加 --strict：
+     docker compose exec server python scripts/preflight_check.py --strict
+
+   ※ 如果脚本跑不了（提示找不到 scripts/preflight_check.py），说明包是旧的
+     （早期包未包含 scripts/），用最新包重打。
+
+四、验收日报归档
 ----------------
-后台「每日日报」→ 选一天 → 「重推此日报」→ 已配置的推送通道收到消息（未配置通道时只生成存档）
+后台「报表 → 日报」可直接查看实时数据。选择「生成并存档」或「重新生成并存档」只保存统计。
+统计有变化时保留旧版，在「历史报表」按起始月份查找。
+周报与月报按自然周期汇总。备份时同时保留数据库和 reports 目录。
 
 五、构建日志怎么看好坏
 ----------------------
-=> => transferring context: 几十~200kB   ✓ 文件传全了
-=> => transferring context: 3.32kB       ✗ server/bot/core 没上传
-=> [4/8] RUN pip install ...             ✓ 走清华源，1~2 分钟
-下载速度只有十几 kB/s 或 read timed out  ✗ Dockerfile 里残留了 pypi.org 源
+构建上下文大小会受缓存影响，不能用固定大小判断文件是否齐全。
+若 COPY 报错，检查解压层级、缺失文件和 .dockerignore；下载超时则检查 NAS 到镜像源的连接。
 
 六、失败对照
 ------------
@@ -71,19 +101,19 @@ http://NAS的IP:8080/                 账号 admin，密码见 .env 的 ADMIN_PA
     → 挂载目录属主不对。容器以 UID/GID 1000（appuser）运行，首次部署前在 NAS 上
       执行一次（之后不要再改权限，更不要 chmod -R 777）：
         sudo chown -R 1000:1000 /volume1/docker/psluyong-lite/data
-      全新空目录通常可直接跳过；仍报错就确认挂载路径与上面的路径一致。
+      执行前请将示例路径换成 NAS 上实际的项目数据目录。
 
 dockerfile parse error / unknown instruction
     → Dockerfile 里装的是 compose 内容，两个文件搞反了
 
 COPY server ... not found
-    → 构建上下文只有 3.32kB，源码目录没上传全
+    → 检查源码目录是否上传齐全，构建上下文是否选对
 
 env file .env not found / SECRET_KEY 未设置
     → .env 没上传，或存成了 .env.txt（Windows 隐藏扩展名的坑）
 
-仪表盘日报一行是灰点「未配置」
-    → 没接推送通道，此时日报只生成不推送（不是故障）
+投稿总览 → 更多操作 → 详细分析提示定时归档未启用
+    → 检查 ENABLE_SCHEDULER。仍可从报表页手动存档。
 
 七、这台机器是 ARM64
 --------------------
@@ -95,23 +125,65 @@ env file .env not found / SECRET_KEY 未设置
 备份只需备份 data/ 目录（备份与图片镜像是同机，残余风险见 docs/DEPLOY.md §3.2）。
 8080 是管理后台，不要直接映射公网；只在内网用，或按 docs/DEPLOY.md 第五节经
 UGREENlink/反代接入（需 TLS、client_max_body_size 70m、TRUST_PROXY=1 与访问控制）。
-数据回滚：docker exec <容器名> python -m server.backup --list 找备份，
---restore <文件> --rehearse 先彩排，通过后 --restore <文件> 真恢复，
-然后重启项目。完整步骤见 docs/DEPLOY.md 第五节「回滚」。
+数据回滚：先 docker compose exec server python -m server.backup --list 查找备份。
+将下列路径换成实际文件，先彩排，再停服并用一次性容器恢复。不要删除 WAL 或 SHM。
+  docker compose exec server python -m server.backup --restore /app/data/backups/文件名.db.gz --rehearse
+  docker compose stop server
+  docker compose run --rm --no-deps server python -m server.backup --restore /app/data/backups/文件名.db.gz
+确认恢复成功后才执行 docker compose up -d server，再检查 /health/ready 和记录。
+彩排不改当前库，正式恢复另需停服锁和留档空间。数据库快照不包含图片。
 
-密钥泄露（截图外流 / 误提交进 git）要轮换 .env 里的值，镜像里已带轮换脚本：
-    docker compose exec server python scripts/rotate_secrets.py --dry-run    # 先看计划，不落盘
-    docker compose exec server python scripts/rotate_secrets.py --yes --backup-dir /tmp/env-backups
-    docker compose up -d                                                  # 重启，进程才会重新读 .env
-轮换后必须同步：每台员工客户端的 API Key。
-注意：只改 .env 的 ADMIN_PASSWORD 不会改库里已有的管理员密码，脚本会顺手重置。
+密钥泄露（截图外流 / 误提交进 git）要轮换 .env 里的值。**先看清前提**：
+镜像里装了轮换脚本 scripts/rotate_secrets.py，但**镜像不含 .env**
+（compose 的 env_file 只把变量注入容器进程，不挂文件），因此容器内直接跑
+`python scripts/rotate_secrets.py` 会提示「找不到 /app/.env」并退 1。
+两条路都能止血，选一条：
+
+【路径 A】容器内轮换（必须先挂 .env，否则不可用）
+  1) docker-compose.yml 的 volumes 段加上这一行（取消注释）：
+         - ./.env:/app/.env
+  2) 重建容器让挂载生效：
+         docker compose up -d
+  3) 先看计划（不落盘）：
+         docker compose exec server python scripts/rotate_secrets.py --env-file /app/.env --dry-run
+  4) 确认后真跑（无人值守要 --yes）：
+         docker compose exec server python scripts/rotate_secrets.py --env-file /app/.env \
+             --yes --backup-dir /tmp/env-backups
+  5) 再来一次 up -d，让服务进程重新读 .env：
+         docker compose up -d
+  前提与说明：
+  - 单文件 bind mount 上 os.replace 会 EBUSY；脚本检测到后**自动退化为原地写**
+    并打一行告警，不影响轮换（三份密钥同时改时也不会只改一半）。
+  - /tmp/env-backups 在容器内，容器重建就没了；要留档就把 -v 挂到宿主目录，
+    或轮换完立刻把 ROTATED-*.txt 拷出来（里面有完整新值）。
+  - 改 .env 的 ADMIN_PASSWORD 时脚本会顺手重置库里管理员密码（只改 .env 无效）。
+
+【路径 B】宿主轮换（不需要改 compose，最稳）
+  1) SSH 到 NAS 或直接用文件管理改 .env 里对应几行；
+  2) 在宿主机的项目目录（有 docker-compose.yml 的那层）跑一次脚本也可以，
+     只要宿主机上装了 Python 3：
+         cd /volume1/docker/psluyong-lite && python3 scripts/rotate_secrets.py --env-file ./.env
+     没装 Python 就手工改，然后执行下一条重置管理员密码。
+  3) 重建容器（必做，否则进程还是旧值）：
+         docker compose up -d
+  4) 管理员密码必须单独落库：
+         docker compose exec server flask reset-password --username admin --password '<新密码>'
+
+两条路共同的事后动作：
+  - 每台员工客户端的 API Key 都要同步改成新值（不改就全部 401）。
+  - 自检：curl -fsS http://127.0.0.1:8080/health/ready，再用一台客户端提交一条。
+  - 第三方推送凭证（如各类机器人 AppSecret）不归脚本管：只能去平台后台重置。
 完整说明见 docs/DEPLOY.md 第七节「密钥轮换」。
 
 九、给开发者（这个 zip 是怎么来的）
 ----------------------------------
 deploy/nas/ 目录本身没有 Dockerfile 和源码，在那里直接 docker compose up --build
 会失败——必须在仓库根先打包，zip 解压后才是完整构建上下文：
-    python scripts/package_nas.py              # 含 .env 的安装包（带密钥，敏感件，勿外发）
-    python scripts/package_nas.py --no-env     # 出厂包，不含任何密钥
-    python scripts/package_nas.py --no-data    # 空库部署
+    python scripts/package_nas.py                        # 默认：**不含密钥**，包内是 .env.example
+    python scripts/package_nas.py --include-env          # 带本机 .env（需二次确认，敏感件）
+    python scripts/package_nas.py --code-only            # 升级现有部署，仅代码，不含业务数据和 .env
+    python scripts/package_nas.py --no-data              # 空库部署
+默认不带 .env 是 2026-12 起的改动：zip 默认落桌面，一个包丢了就是三个真实密钥。
+--include-env 会要求输入“含密钥”三个字确认，或 --yes-include-env /
+PSLUYONG_PACKAGE_ALLOW_ENV=1 跳过（给自动化）。
 打 tag / 回滚见 docs/DEPLOY.md 第五节，配置差异对照见第六节。

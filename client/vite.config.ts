@@ -1,6 +1,6 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
-import pkg from './package.json'
+import pkg from './package.json' with { type: 'json' }
 
 // Tauri 需要一个固定端口，端口被占用时直接失败而不是自动换端口
 export default defineConfig({

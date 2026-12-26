@@ -13,7 +13,7 @@
 
 拒绝码分三类（2026-10-24 修：原来把所有 4xx 一律当"业务拒绝"删掉，
 换 API Key / 服务器地址填错时会把整批积压静默删除，界面上还显示成补传成功）：
-  - DISCARD_STATUS（400/409/422）：这条数据本身有问题，重发一万次也一样 → 删除
+  - DISCARD_STATUS（400/409/422）：停止自动重试，未确认重复的成品转入需处理
   - BLOCKING_STATUS（401/403/404）：记录没错，是环境/配置问题（Key 轮换没同步、
     地址指向旧版本）→ **保留**并标 blocked，等人修好配置后下次 flush 自动补上
   - 429 与其他未预期的 4xx：保留，本轮停止（服务端在限流/我们不认识的拒绝）
@@ -30,7 +30,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import image_buffer
-from .config import DATA_DIR, QUEUE_DIR
+from .config import DATA_DIR, QUEUE_DIR, load_config
 # 补传实现拆到 queue_flush（原因见那个模块的说明）；常量照旧从这里取，
 # reporter / 测试一直在用 queue.DISCARD_STATUS 这种写法。
 from .queue_flush import (  # noqa: F401
@@ -61,19 +61,38 @@ def _buffer_image(image_path: str | None, item_id: str) -> Path | None:
     if not raw:
         return None
     source = Path(raw)
-    if not source.is_file():
+    if not source.is_file() or not source.stat().st_size:
         # 记录生成完就被挪走了：没有图可复制。照常入队，flush 时按"缺图"转死信
         logger.warning("入队时成品图已不在，无法复制补传缓冲: %s", raw)
         return None
     return image_buffer.store(source, item_id)
 
 
-def enqueue(fields: dict, image_path: str | None, blocked_reason: str = "") -> Path:
+def belongs(item: dict, cfg) -> bool:
+    from . import server_config
+
+    # 仅本机使用期间产生的记录 server_url=''：首次配置服务器后直接视为
+    # 当前员工的待补传，自动上传；不需要员工再手动"核对并转移"。
+    if not item.get("server_url") and server_config.configured(cfg):
+        return item.get("fields", item).get("employee_name") == cfg.employee_name
+    return (item.get("server_url") == cfg.server_url.rstrip("/")
+            and item.get("fields", item).get("employee_name") == cfg.employee_name)
+
+
+def scoped(paths, cfg):
+    return [p for p in paths if belongs(load(p) or {}, cfg)]
+
+
+def enqueue(fields: dict, image_path: str | None, blocked_reason: str = "", *,
+            cfg=None, task_id="", dead_reason="") -> Path:
     """记录入队。blocked_reason 非空表示"环境问题导致暂时传不上去"（如 401），
     界面据此提示员工去检查设置，而不是显示成正常待补传。"""
     _ensure()
     item_id = f"{datetime.now():%Y%m%d_%H%M%S}_{uuid.uuid4().hex[:6]}"
-    payload = {"fields": fields, "image_path": image_path, "created_at": datetime.now().isoformat()}
+    cfg = cfg or load_config()
+    fields = {"employee_name": cfg.employee_name, **fields}
+    payload = {"fields": fields, "image_path": image_path, "created_at": datetime.now().isoformat(),
+               "server_url": cfg.server_url.rstrip("/"), "task_id": task_id}
     buffered = _buffer_image(image_path, item_id)
     if buffered is not None:
         payload["buffered_image"] = str(buffered)
@@ -82,21 +101,22 @@ def enqueue(fields: dict, image_path: str | None, blocked_reason: str = "") -> P
         payload["blocked_reason"] = blocked_reason
         payload["blocked_at"] = datetime.now().isoformat()
     path = QUEUE_DIR / f"{item_id}.json"
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    if dead_reason:
+        to_dead(path, payload, dead_reason)
+        if not (DEAD_DIR / path.name).exists():
+            raise OSError("未能保存需处理的记录")
+        return DEAD_DIR / path.name
+    rewrite(path, payload)
     logger.info("记录已进入离线队列: %s%s", path.name, "（受阻）" if blocked_reason else "")
     return path
 
 
-def enqueue_dead(fields: dict, image_path: str | None, reason: str) -> None:
+def enqueue_dead(fields: dict, image_path: str | None, reason: str, **context) -> None:
     """首次上报就遇到永久失败（如 413）时，直接落死信留档。
 
     不留在 pending：否则每一轮补传都会先撞上它，后面的正常记录永远发不出去。
     """
-    path = enqueue(fields, image_path)
-    item = load(path)
-    if item is None:
-        return
-    to_dead(path, item, reason)
+    enqueue(fields, image_path, dead_reason=reason, **context)
 
 
 def pending() -> list[Path]:
@@ -104,13 +124,13 @@ def pending() -> list[Path]:
     return sorted(QUEUE_DIR.glob("*.json"))
 
 
-def blocked_items() -> list[dict]:
+def blocked_items(cfg=None) -> list[dict]:
     """被环境/配置拦住的积压（401/403/404）。界面必须显示出来——
     否则员工看到"待补传 N 条"永远不减少，却不知道原因在设置里。"""
     out = []
     for path in pending():
         item = load(path)
-        if item and item.get("blocked"):
+        if item and item.get("blocked") and (cfg is None or belongs(item, cfg)):
             out.append({"name": path.name, "reason": item.get("blocked_reason", "")})
     return out
 
@@ -124,7 +144,17 @@ def dead_letters() -> list[Path]:
 
 def load(path: Path) -> dict | None:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        item = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(item, dict) or not isinstance(item.get("fields", {}), dict):
+            return None
+        raw = item.get("buffered_image")
+        if isinstance(raw, str) and raw and not Path(raw).is_file() and Path(raw).stem == path.stem:
+            for directory in (image_buffer.BUFFER_DIR, DEAD_DIR):
+                candidate = directory / Path(raw).name
+                if candidate.is_file():
+                    item["buffered_image"] = str(candidate)
+                    break
+        return item
     except (OSError, ValueError) as e:
         logger.error("离线记录损坏，跳过 %s: %s", path.name, e)
         return None
@@ -135,21 +165,21 @@ def remove(path: Path, item: dict | None = None) -> None:
 
     顺手删掉缓冲里的成品图：记录已经落地了，副本留着只会白占磁盘。
     """
+    path.unlink(missing_ok=True)
     if item:
         image_buffer.discard(item)
-    path.unlink(missing_ok=True)
 
 
-def empty_result() -> dict:
+def empty_result(cfg=None) -> dict:
     """没做补传时给界面的空结果。形状必须和 flush() 完全一致——
     少一个字段前端拿到的是 undefined，比报错更难查。"""
     return {
         "sent": 0,
         "skipped": 0,
         "lost": 0,
-        "remaining": len(pending()),
-        "dead": len(dead_letters()),
-        "blocked": len(blocked_items()),
+        "remaining": len(scoped(pending(), cfg) if cfg else pending()),
+        "dead": len(scoped(dead_letters(), cfg) if cfg else dead_letters()),
+        "blocked": len(blocked_items(cfg)),
         "block_reason": "",
     }
 
@@ -161,50 +191,60 @@ def rewrite(path: Path, item: dict) -> None:
     os.replace(tmp, path)
 
 
+def _transfer(path: Path, target: Path, item: dict, images: Path) -> None:
+    if target.exists():
+        raise FileExistsError(target)
+    updated = item.copy()
+    old_image = image_buffer.stage_copy(updated, images, path.stem)
+    existing = path.exists()
+    try:
+        rewrite(path if existing else target, updated)
+    except OSError:
+        if old_image:
+            image_buffer.discard(updated)
+        raise
+    if existing:
+        os.replace(path, target)
+    if old_image:
+        try:
+            old_image.unlink(missing_ok=True)
+        except OSError:
+            logger.warning("旧图片副本待清理：%s", old_image)
+
+
 def to_dead(path: Path, item: dict, reason: str) -> None:
     item["dead_reason"] = reason
     item["dead_at"] = datetime.now().isoformat()
-    target = _dead_dir() / path.name
-    # 死信要自带图：人工点"重试死信"时还能补上，否则这条记录只剩字段没有成品
-    image_buffer.to_dead(item, DEAD_DIR, path.stem)
     try:
-        tmp = target.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(item, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, target)
-        path.unlink(missing_ok=True)
+        _transfer(path, _dead_dir() / path.name, item, DEAD_DIR)
         logger.error("离线记录转死信 %s（原因: %s）", path.name, reason)
-    except OSError as e:
-        logger.error("死信转移失败，保留原记录 %s: %s", path.name, e)
+    except OSError:
+        logger.exception("死信转移失败，保留原记录 %s", path.name)
+        raise
 
 
-def retry_dead() -> dict:
-    """把死信搬回队列重试一次。
+def retry_dead(cfg=None) -> dict:
+    from .queue_flush import _FLUSH_LOCK
 
-    适用场景：服务端修好了、图片又被放回去了、或者只是当时网络抖得厉害。
-    搬回时清掉 failures，否则下一次 5xx 会立刻再次打回死信 —— 员工点了
-    重试却什么都没发生，比不给按钮更糟。
+    with _FLUSH_LOCK:
+        return _retry_dead(cfg)
 
-    损坏文件（只有 corrupt_raw、没有 fields）搬回去也没法提交，直接留在
-    死信里，靠人工看文件。
-    """
+
+def _retry_dead(cfg) -> dict:
     restored = failed = 0
     for path in dead_letters():
         item = load(path)
         if item is None or not item.get("fields"):
             failed += 1
             continue
+        if cfg and not belongs(item, cfg):
+            continue
         item.pop("failures", None)
         item.pop("dead_reason", None)
         item.pop("dead_at", None)
-        # 图搬回缓冲，别让它一直躺在 dead/ 里（重试成功后缓冲会被一起清掉）
-        image_buffer.restore(item)
         try:
             _ensure()
-            target = QUEUE_DIR / path.name
-            tmp = target.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(item, ensure_ascii=False, indent=2), encoding="utf-8")
-            os.replace(tmp, target)
-            path.unlink(missing_ok=True)
+            _transfer(path, QUEUE_DIR / path.name, item, image_buffer.BUFFER_DIR)
             restored += 1
         except OSError as e:
             logger.error("死信恢复失败 %s: %s", path.name, e)

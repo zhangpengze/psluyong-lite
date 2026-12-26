@@ -14,6 +14,7 @@ python-dotenv==1.2.4
 tzdata==2026.5  # Windows 上 zoneinfo 需要它，否则时区退化成 UTC
 waitress==3.0.2
 APScheduler==3.11.3
+XlsxWriter==3.2.5
 requests==2.34.2
 
 # 员工客户端与 Windows 开发机需要（COM 调 PS）；Linux 后端容器靠 marker 自动跳过

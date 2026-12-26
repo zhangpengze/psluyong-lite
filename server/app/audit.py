@@ -17,17 +17,33 @@ logger = logging.getLogger(__name__)
 
 # 动作名 → 中文名（页面展示与筛选用同一份表，避免两处各写一遍）
 ACTION_LABELS = {
+    "account_create": "新建后台账号",
+    "account_role": "调整账号角色",
+    "account_status": "调整账号状态",
+    "account_password": "修改账号密码",
+    "client_setup": "修改客户端接入信息",
+    "sync_device": "调整设备状态",
+    "partner_follow": "处理代理提醒",
+    "partner_profile": "修改代理档案",
+    "journal_create": "新增期刊",
+    "journal_rename": "期刊改名",
+    "journal_alias": "归并期刊名称",
+    "partner_create": "新增合作代理",
+    "partner_rename": "合作代理改名",
+    "partner_alias": "归并合作代理名称",
+    "export_excel": "导出 Excel",
+    "merge_partner": "合并代理统计",
+    "split_partner": "解除代理合并统计",
     "delete_record": "删除记录",
     "restore_record": "恢复记录",
     "export_csv": "导出 CSV",
-    "push_report": "重推日报",
     "run_report": "生成日报",
-    # 群内指令功能已删除，但历史库里还有 bot_command 的行——
-    # 留着这条映射，老的审计记录在页面上才显示成人话而不是一个裸 key。
-    "bot_command": "群内指令（已下线）",
+    "archive_report": "存档周期报表",
+    "archive_year": "执行年度归档",
+    "verify_archive": "校验年度归档",
     "login": "登录成功",
     "login_failed": "登录失败",
-    "login_blocked": "登录被限流",
+    "login_blocked": "登录请求过于频繁，已暂时限制",
 }
 
 
@@ -66,7 +82,7 @@ def log_action(
         entry = AuditLog(
             actor=(actor or actor_name())[:64],
             action=action[:32],
-            target=(target or "")[:64] or None,
+            target=(target or "")[:100] or None,
             detail=(detail or "")[:500] or None,
             ip=ip,
         )

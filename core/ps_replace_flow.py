@@ -48,9 +48,9 @@ def apply_replacements(
     try:
         try:
             available_fonts = {str(f.PostScriptName) for f in document.Application.Fonts}
-        except Exception:  # noqa: BLE001 - 取不到字体表不阻断生成，只降级为告警
+        except Exception:  # noqa: BLE001 - 读取失败时跳过字体检查，仍检查画布边界
             available_fonts = None
-            warnings.append("字体可用性未验证，请打开成品图确认")
+            logger.debug("无法读取 Photoshop 字体列表，跳过字体检查", exc_info=True)
 
         def process_layers(layers_obj: Any) -> None:
             nonlocal first_replacement_text, changed_layer_count
@@ -114,7 +114,7 @@ def apply_replacements(
             return False, None, "未找到任何可替换的文本，请检查模板占位符与查找规则是否一致"
 
         # 必填占位符没命中 = 成品缺内容。旧实现只加一条告警照样交付，
-        # 于是"标题被删"的模板会导出一张没有标题的录用通知，还计入今日出图。
+        # 于是"标题被删"的模板会导出一张没有标题的录用图，还计入今日出图。
         if missing:
             logger.warning("必填占位符未命中：%s", "、".join(missing))
             return False, None, required_miss_message(missing)

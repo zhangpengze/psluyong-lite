@@ -1,11 +1,12 @@
+{% import 'brand.html' as brand with context %}
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="color-scheme" content="light dark">
-<title>{{ code }} · 期刊录用管理系统</title>
-<link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
+<title>{{ code }} · {{ brand.system_name }}</title>
+<link rel="icon" type="image/svg+xml" href="{{ brand.icon_url }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='app.css', v=asset_version()) }}">
 <script>
 try {
@@ -15,12 +16,12 @@ try {
 </script>
 </head>
 <body>
-<div class="login-wrap">
+<main class="login-wrap" aria-labelledby="err-code">
   <div class="login-card err-card">
-    <div class="err-code">{{ code }}</div>
+    <h1 class="err-code" id="err-code">{{ code }}</h1>
     <p class="err-msg">{{ message }}</p>
-    <a class="btn" href="{{ url_for('web.dashboard') }}">返回仪表盘</a>
+    <a class="btn" href="{{ url_for('web.dashboard') }}">返回数据总览</a>
   </div>
-</div>
+</main>
 </body>
 </html>

@@ -1,0 +1,57 @@
+/* 主管工作区的查询入口与核对提示。 */
+.task-links, .record-shortcuts, .applied-filters, .report-context {
+  display:flex; flex-wrap:wrap; align-items:center; gap:6px 14px;
+  font-size:13px; overflow-wrap:anywhere;
+}
+.task-links {padding:10px 16px; border-bottom:1px solid var(--line)}
+.task-links strong {color:var(--text)}
+.task-links a {color:var(--text); padding:5px 9px; background:var(--card-sub); border-radius:6px}
+.task-links a:hover, .record-shortcuts a:hover {text-decoration:underline}
+.task-links b {color:var(--orange); margin-left:4px}
+.recovered-link {display:inline-block; padding:0 16px 12px; font-size:13px}
+.record-shortcuts, .report-context, .applied-filters:not(:empty) {margin:0 0 12px}
+.record-shortcuts a, .applied-filters a {min-width:0; white-space:normal; padding-block:6px}
+.record-shortcuts [hidden] {display:none}
+.report-context {color:var(--muted)}
+
+.partner-row[aria-busy] {opacity:.7;cursor:progress}
+@media (max-width:640px) {
+  .task-links {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding:10px;gap:6px}
+  .task-links strong {grid-column:1/-1}
+  .task-links a {display:flex;align-items:center;flex-wrap:wrap;padding:6px;min-height:38px}
+  .task-links a:only-of-type {grid-column:1/-1}
+  .report-context, .record-shortcuts {font-size:12px;gap:4px 10px}
+  .compact-directory .column-menu, .compact-directory .scroll-hint {display:none!important}
+  .compact-directory .directory-list {max-height:none!important;overflow:visible}
+  .compact-directory .directory-list table, .compact-directory .directory-list tbody {
+    display:block;min-width:0;width:100%;max-width:100%;
+  }
+  .compact-directory .directory-list thead {display:none}
+  .compact-directory .directory-list tr {
+    display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); border:1px solid var(--line);
+    border-radius:8px; margin:9px 0; overflow:hidden;
+  }
+  .compact-directory .directory-list tbody td {display:none}
+  .compact-directory .directory-list tbody td:first-child {
+    display:block;grid-column:1/-1;position:static;min-width:0;max-width:none;
+    box-shadow:none;padding:12px 10px;overflow-wrap:anywhere;white-space:normal;
+  }
+  .compact-directory .directory-list tbody td:is([data-field="投稿总量"],[data-field="增减条数"],[data-field="期刊数量"]) {
+    display:block!important;text-align:center;white-space:normal;overflow-wrap:anywhere;
+    border:0;font-size:14px; padding:8px 3px; background:var(--card-sub);
+  }
+  .compact-directory .directory-list td[data-field]:not(:first-child)::before {
+    content:attr(data-field);display:block;font-size:11px;color:var(--muted);margin-bottom:4px;
+  }
+  .compact-directory .directory-list tr:not(:has([data-field="增减条数"])) {grid-template-columns:1fr 1fr}
+}
+
+.applied-filters label.chip {min-width:0;white-space:normal;overflow-wrap:anywhere}
+.record-days {font-size:13px;margin:0 0 12px;overflow-wrap:anywhere}
+.record-days summary {color:var(--text);cursor:pointer}
+.record-days>div {margin-top:7px;display:grid;grid-template-columns:repeat(auto-fit,minmax(122px,1fr));
+  gap:5px;max-width:930px;max-height:190px;overflow:auto}
+.record-days :is(a,span) {display:flex;align-items:center;justify-content:space-between;gap:4px;
+  padding:8px 10px;background:var(--card);border-radius:6px;color:var(--muted)}
+.record-days a {background:var(--primary-soft);color:var(--text-strong)}
+.record-days a b {color:var(--primary);font-size:15px}

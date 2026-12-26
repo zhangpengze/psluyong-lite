@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% set active = 'partners' %}
+{% block title %}代理对比{% endblock %}
+{% block content %}
+<div class="directory">
+  <header class="page-head">
+    <div><h1>代理对比</h1><div class="sub">{{ start }} 至 {{ end }} · {% if comparing %}对照期 {{ prev_start }} 至 {{ prev_end }}{% else %}不对比{% endif %}</div></div>
+    <a class="btn ghost" href="{{ url_for('partners.index', **directory_args) }}">重新选择</a>
+  </header>
+  <nav class="quick-ranges" aria-label="统计区间">
+    {% if fixed %}<span class="chip active">指定区间</span>{% endif %}
+    {% for n in periods %}<a class="chip {{ 'active' if not fixed and n == days }}" href="{{ url_for('partners.index', days=n, compare=chosen, **filters) }}">近 {{ n }} 天</a>{% endfor %}
+  </nav>
+  <section class="card mb-14">
+    <h2>每日投稿量 <span class="card-meta">仅统计成功投稿 · 峰值 {{ peak if comparison|sum(attribute='calls') else 0 }} 个</span></h2>
+    <div class="links">
+      {% for p in comparison %}<a class="series-{{ loop.index }}" href="{{ url_for('partners.index', name=p.name, compare=chosen, **directory_args) }}">{{ loop.index }} · {{ p.name }}</a>{% endfor %}
+    </div>
+    {% if days == 1 %}
+    {% for p in comparison %}<div class="health-line"><span>{{ p.name }}</span><meter min="0" max="{{ peak }}" value="{{ p.calls }}"></meter><b>{{ p.calls }} 个</b></div>{% endfor %}
+    {% else %}
+    <svg class="comparison" viewBox="0 0 660 182" role="img" aria-label="代理每日投稿量对比">
+      {% for i in [0,1,2] %}
+      <line x1="38" x2="634" y1="{{ 16+i*68 }}" y2="{{ 16+i*68 }}" stroke="var(--line)"/>
+      <text x="32" y="{{ 20+i*68 }}" text-anchor="end">{{ '%g'|format(peak*(2-i)/2) }}</text>
+      {% endfor %}
+      {% for p in comparison %}
+      <polyline class="series-{{ loop.index }}" fill="none" stroke="currentColor" stroke-width="2"
+        points="{% for pt in p.points %}{{ (38+596*loop.index0/(days-1))|round(2) }},{{ (152-136*pt.count/peak)|round(2) }} {% endfor %}"><title>{{ p.name }}</title></polyline>
+      {% endfor %}
+      {% for i in [0, days//2, days-1]|unique %}<text x="{{ 38+596*i/(days-1) }}" y="174" text-anchor="middle">{{ comparison[0].points[i].date[5:] }}</text>{% endfor %}
+      {% for pt in comparison[0].points %}
+      {% set idx = loop.index0 %}
+      <circle cx="{{ 38+596*idx/(days-1) }}" cy="152" r="4" fill="transparent"
+              data-readout="{{ pt.date }}{% for p in comparison %} / {{ loop.index }} · {{ p.name }}：{{ p.points[idx].count }} 个{% endfor %}"/>
+      {% endfor %}
+    </svg>
+    {% endif %}
+  </section>
+  <div class="card table-wrap">
+    <table class="compare-table">
+      <thead><tr><th>指标</th>{% for p in comparison %}<th aria-label="{{ p.name }}" title="{{ p.name }}"><span class="series-{{ loop.index }}">{{ loop.index }}</span><span class="compare-label"> · {{ p.name }}</span></th>{% endfor %}</tr></thead>
+      <tbody>
+        <tr><td>投稿总量</td>{% for p in comparison %}<td>{% if p.calls %}<a href="{{ url_for('web.records', start=start, end=end, partner=p.name, status='success') }}">{{ p.calls }}</a>{% else %}0{% endif %}</td>{% endfor %}</tr>
+        {% for key,label in [('prev','上期投稿'),('delta','增减条数'),('active','有记录天数'),('templates','期刊数量')] if comparing or key not in ('prev','delta') %}
+        <tr><td>{{ label }}</td>{% for p in comparison %}<td>{{ p[key] }}</td>{% endfor %}</tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

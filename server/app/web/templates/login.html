@@ -1,24 +1,50 @@
+{% import 'brand.html' as brand with context %}
+{% macro icon(name) -%}
+<svg class="icon-{{ name }}" aria-hidden="true" width="20" height="20" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><use href="{{ url_for('static', filename='login-icons.svg', v=asset_version()) }}#{{ name }}"></use></svg>
+{%- endmacro %}
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="color-scheme" content="light dark">
-<title>登录 · 期刊录用管理系统</title>
-<link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='app.css', v=asset_version()) }}">
+{% set runtime = runtime_identity() %}
+<meta name="runtime-fingerprint" content="{{ runtime.fingerprint }}">
+<meta name="runtime-started" content="{{ runtime.started_at }}">
+<meta name="runtime-mode" content="{{ runtime.mode }}">
+<title>登录 · {{ brand.system_name }}</title>
+<link rel="icon" type="image/svg+xml" href="{{ brand.icon_url }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='qyin-glass/glass.css', v=asset_version()) }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='login-glass.css', v=asset_version()) }}">
 <script>
+(function () {
+var t = 'auto';
 try {
-  var t = localStorage.getItem('psluyong-theme');
-  if (t === 'dark' || t === 'light') document.documentElement.setAttribute('data-theme', t);
+  t = localStorage.getItem('psluyong-theme');
 } catch (e) {}
+if (t !== 'dark' && t !== 'light') t = 'auto';
+document.documentElement.dataset.theme = t === 'auto' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : t;
+document.documentElement.dataset.preference = t;
+})();
 </script>
 </head>
-<body>
-<div class="login-wrap">
-  <div class="login-card">
-    <h1>期刊录用管理系统</h1>
-    <div class="sub">PS 模板批量生成 · 工作日志</div>
+<body class="login-page">
+<img id="hills" src="{{ url_for('static', filename='login-hills.webp', v=asset_version()) }}" alt="">
+<header>
+  <img src="{{ brand.icon_url }}" width="37" height="37" alt="">{{ brand.system_name }}
+  <div id="theme" title="切换主题">
+    {{ icon('Sun') }}{{ icon('Moon') }}
+    <select id="mode" aria-label="切换主题">
+      <option value="auto">跟随系统</option>
+      <option value="light">浅色</option>
+      <option value="dark">深色</option>
+    </select>
+  </div>
+</header>
+<main>
+  <img id="books" src="{{ url_for('static', filename='login-books.webp', v=asset_version()) }}" width="1200" height="1120" alt="">
+  <section id="login-card">
+    <h1>主管登录</h1>
 
     {% with messages = get_flashed_messages(with_categories=true) %}
       {% if messages %}
@@ -36,27 +62,42 @@ try {
 
     <form method="post" id="login-form" novalidate>
       <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-      <div class="field">
+      <div>
         <label for="username">用户名</label>
-        <input type="text" id="username" name="username" value="{{ username }}"
-               autocomplete="username" required autofocus
-               aria-describedby="username-msg" aria-invalid="false">
+        <div class="field" data-login-input-surface>
+          {{ icon('UserRound') }}
+          <input type="text" id="username" name="username" value="{{ username }}"
+                 placeholder="请输入用户名" autocomplete="username" required {% if not username %}autofocus{% endif %}
+                 aria-describedby="username-msg" aria-invalid="false">
+        </div>
         <div class="field-error" id="username-msg" hidden></div>
       </div>
-      <div class="field">
+      <div>
         <label for="password">密码</label>
-        <div class="pw-wrap">
-          <input type="password" id="password" name="password" autocomplete="current-password" required
-                 aria-describedby="password-msg" aria-invalid="false">
+        <div class="field" data-login-input-surface>
+          {{ icon('LockKeyhole') }}
+          <input type="password" id="password" name="password" placeholder="请输入密码" autocomplete="current-password" required
+                 aria-describedby="password-msg caps" aria-invalid="false" {% if username %}autofocus{% endif %}>
           <button type="button" class="pw-toggle" id="pw-toggle"
-                  aria-label="显示密码" aria-pressed="false" aria-controls="password">显示</button>
+                  aria-label="显示密码" title="显示密码" aria-pressed="false" aria-controls="password">{{ icon('Eye') }}{{ icon('EyeOff') }}</button>
         </div>
         <div class="field-error" id="password-msg" hidden></div>
+        <div id="caps" role="status" hidden>大写锁定已开启</div>
       </div>
-      <button class="btn" type="submit" id="login-submit">登录</button>
+      <button class="btn" type="submit" id="login-submit"><span data-qg-glyph>登录</span></button>
     </form>
-  </div>
+  </section>
+</main>
+<footer>{{ brand.company }}{% if request.is_secure %}<span>通过 HTTPS 加密连接</span>{% endif %}</footer>
+<div id="runtime-stale" class="flash warn runtime-stale" role="status" hidden>
+  <span data-runtime-message>检测到代码已更新，请重新启动开发服务并刷新页面。</span>
+  <button type="button" class="btn ghost sm" data-runtime-reload>刷新页面</button>
 </div>
+<script src="{{ url_for('static', filename='qyin-glass/core.js', v=asset_version()) }}"></script>
+<script src="{{ url_for('static', filename='qyin-glass/surface.js', v=asset_version()) }}"></script>
+<script src="{{ url_for('static', filename='qyin-glass/button.js', v=asset_version()) }}"></script>
+<script src="{{ url_for('static', filename='login-glass.js', v=asset_version()) }}"></script>
 <script src="{{ url_for('static', filename='login.js', v=asset_version()) }}"></script>
+<script src="{{ url_for('static', filename='runtime-check.js', v=asset_version()) }}"></script>
 </body>
 </html>

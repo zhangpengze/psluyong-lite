@@ -18,8 +18,8 @@ import requests
 from PIL import Image, ImageDraw, ImageFont
 
 EMPLOYEES = ["张三", "李四", "王五"]
-PARTNERS = ["示例合作伙伴", "华东出版社", "南方文化"]
-TEMPLATES = ["录用通知模板", "封面模板"]
+PARTNERS = ["示例合作代理", "华东出版社", "南方文化"]
+TEMPLATES = ["教育研究", "科技创新"]
 AUTHORS = ["陈明", "刘洋", "赵敏", "周涛", "孙悦", "吴磊", "郑爽", "冯刚"]
 TITLES = [
     "基于深度学习的图像分割方法研究",
@@ -32,7 +32,7 @@ TITLES = [
 
 
 def make_image(seed: int) -> bytes:
-    """画一张像"录用通知"的图，而不是纯色块，便于肉眼判断缩略图是否正常"""
+    """绘制一张示例录用图，而不是纯色块，便于肉眼判断缩略图是否正常"""
     width, height = 900, 600
     img = Image.new("RGB", (width, height), (250, 249, 245))
     draw = ImageDraw.Draw(img)
@@ -51,7 +51,7 @@ def make_image(seed: int) -> bytes:
                 continue
 
     if font_big and font_small:
-        draw.text((60, 22), "录 用 通 知", font=font_big, fill=(255, 255, 255))
+        draw.text((60, 22), "期 刊 投 稿", font=font_big, fill=(255, 255, 255))
         draw.text((90, 170), f"作者：{AUTHORS[seed % len(AUTHORS)]}", font=font_small, fill=(40, 48, 64))
         draw.text((90, 215), f"标题：{TITLES[seed % len(TITLES)]}", font=font_small, fill=(40, 48, 64))
         draw.text((90, 470), "《示例期刊》编辑部", font=font_small, fill=(90, 98, 112))
@@ -85,7 +85,7 @@ def main() -> int:
         print("未提供 API_KEY，无法灌记录", file=sys.stderr)
         return 1
 
-    # 模板与合作伙伴名单都由员工客户端维护，服务端没有这两张表了，
+    # 模板与合作代理名单都由员工客户端维护，服务端没有这两张表了，
     # 演示记录直接把名字带上即可。
     headers = {"X-API-Key": api_key}
     today = date.today()

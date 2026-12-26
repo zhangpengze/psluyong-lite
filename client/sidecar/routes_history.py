@@ -6,7 +6,7 @@ _client 由 create_sidecar 晚绑定传入（monkeypatch 兼容见 server.py）�
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from flask import Flask, jsonify, request
 
@@ -63,6 +63,12 @@ def register_history_routes(app: Flask, _client) -> None:
             start_d, end_d = end_d, start_d
         return raw_range, start_d, end_d
 
+    def _filters():
+        return {key: value for key, name in (("keyword", "q"), ("status", "status"),
+                ("journal_name", "journal_name"), ("journal_time", "journal_time"),
+                ("partner", "partner"))
+                if (value := request.args.get(name, "").strip())}
+
     @app.get("/history")
     def history():
         cfg = load_config()
@@ -88,6 +94,19 @@ def register_history_routes(app: Flask, _client) -> None:
         except ValueError:
             size = 50
 
+        filters = _filters()
+        if page == 1 and request.args.get("facets") == "1":
+            filters["facets"] = True
+        from . import server_config
+
+        if not server_config.configured(cfg):
+            # 仅本机使用：不发网络请求，前端据此展示本地队列而不是红条报错
+            return jsonify(
+                ok=False, server_unconfigured=True,
+                error="未连接服务器", items=[], total=0, page=page, pages=1,
+                range=raw_range, start=start_d.isoformat(), end=end_d.isoformat(),
+                today=today.isoformat(),
+            ), 200
         try:
             data = client.list_records(
                 cfg.employee_name,
@@ -95,12 +114,15 @@ def register_history_routes(app: Flask, _client) -> None:
                 page=page,
                 start=start_d.isoformat(),
                 end=end_d.isoformat(),
+                **filters,
             )
             return jsonify(
                 {
                     "ok": True,
                     "items": data["items"],
                     "total": data["total"],
+                    "export_limit": data.get("export_limit"),
+                    "facets": data.get("facets"),
                     "page": data.get("page", page),
                     "pages": data.get("pages", 1),
                     "range": raw_range,
@@ -110,7 +132,8 @@ def register_history_routes(app: Flask, _client) -> None:
                     "end": end_d.isoformat(),
                     "size": data.get("size", size),
                     # 业务日期以服务端为准，前端用它做"今天"的上限与默认区间
-                    "today": today.isoformat(),
+                    "today": data.get("today") or today.isoformat(),
+                    "today_count": data.get("today_count"),
                 }
             )
         except ServerError as e:
@@ -143,7 +166,7 @@ def register_history_routes(app: Flask, _client) -> None:
         raw_range, start_d, end_d = _resolve_range(_client(cfg).business_today())
         try:
             content, headers = _client(cfg).export_records(
-                cfg.employee_name, start=start_d.isoformat(), end=end_d.isoformat()
+                cfg.employee_name, start=start_d.isoformat(), end=end_d.isoformat(), **_filters()
             )
         except ServerError as e:
             return jsonify({"ok": False, "error": e.message}), 200
@@ -152,12 +175,31 @@ def register_history_routes(app: Flask, _client) -> None:
         export_dir.mkdir(parents=True, exist_ok=True)
         # 「全部」的起点是 2000-01-01 这个哨兵值，写进文件名会被当成 bug；
         # 这种区间用「截至」表达，其余仍用真实起止日期
-        if start_d == HISTORY_ALL_START:
-            filename = f"我的记录_截至{end_d:%Y%m%d}.csv"
-        else:
-            filename = f"我的记录_{start_d:%Y%m%d}_{end_d:%Y%m%d}.csv"
-        target = export_dir / filename
-        target.write_bytes(content)
+        span = f"截至{end_d:%Y%m%d}" if start_d == HISTORY_ALL_START else f"{start_d:%Y%m%d}_{end_d:%Y%m%d}"
+        filters = _filters()
+        label = {"success": "成功", "failed": "失败"}.get(filters.get("status"))
+        if filters and (not label or len(filters) > 1):
+            label = "已筛选"
+        stem = "_".join(part for part in ("我的录用记录", span, label, datetime.now().strftime("%H%M%S")) if part)
+        # 独占创建，避免同一秒内或多个窗口的导出相互覆盖。
+        try:
+            suffix = 0
+            while True:
+                target = export_dir / (stem + (f"_{suffix}" if suffix else "") + ".csv")
+                try:
+                    output = target.open("xb")
+                except FileExistsError:
+                    suffix += 1
+                    continue
+                try:
+                    with output:
+                        output.write(content)
+                except OSError:
+                    target.unlink(missing_ok=True)
+                    raise
+                break
+        except OSError:
+            return jsonify(ok=False, error="无法写入 CSV，请关闭已打开的文件并检查磁盘空间")
         return jsonify(
             {
                 "ok": True,

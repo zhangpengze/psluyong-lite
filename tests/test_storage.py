@@ -179,3 +179,16 @@ def test_save_image_accepts_real_image(tmp_path, monkeypatch):
     assert (tmp_path / image_path).exists()
     assert thumb_path, "JPEG 必须生成缩略图"
     assert (tmp_path / thumb_path).exists()
+
+
+def test_save_image_rejects_truncated_content_and_extension_mismatch(tmp_path, monkeypatch):
+    from PIL import Image
+
+    monkeypatch.setattr(storage, "IMAGES_DIR", tmp_path)
+    good = BytesIO()
+    Image.new("RGB", (800, 600), (20, 40, 60)).save(good, "JPEG")
+    with pytest.raises(storage.ImageValidationError):
+        storage.save_image(FileStorage(stream=BytesIO(good.getvalue()[:-80]), filename="half.jpg"), date.today())
+    with pytest.raises(storage.ImageValidationError):
+        storage.save_image(FileStorage(stream=BytesIO(good.getvalue()), filename="wrong.png"), date.today())
+    assert [p for p in tmp_path.rglob("*") if p.is_file()] == []

@@ -1,29 +1,36 @@
 {
   "name": "psluyong-lite-client",
+  "author": "张鹏泽",
   "private": true,
   "version": "1.0.0",
   "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "scripts": {
-    "dev": "vite",
-    "typecheck": "vue-tsc --noEmit",
-    "test": "vitest run",
-    "build": "vue-tsc --noEmit && vite build",
+    "check:node": "node scripts/check-node.mjs",
+    "dev": "npm run check:node && vite",
+    "typecheck": "npm run check:node && vue-tsc --noEmit",
+    "test": "npm run check:node && vitest run",
+    "build": "npm run check:node && vue-tsc --noEmit && vite build",
     "preview": "vite preview --port 5173",
     "tauri": "tauri",
-    "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build"
+    "tauri:dev": "npm run check:node && tauri dev",
+    "check:sidecar": "node scripts/check-sidecar.mjs",
+    "tauri:build": "npm run check:node && npm run check:sidecar && tauri build"
   },
   "dependencies": {
+    "lucide-vue-next": "^0.468.0",
     "vue": "^3.4.27"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.1.0",
-    "@vitejs/plugin-vue": "^5.0.4",
-    "@vue/test-utils": "^2.5.1",
+    "@vitejs/plugin-vue": "^6.1.2",
+    "@vue/test-utils": "^2.6.0",
     "happy-dom": "^21.0.4",
     "typescript": "^5.4.5",
-    "vite": "^5.2.11",
-    "vitest": "^2.1.9",
-    "vue-tsc": "^2.2.12"
+    "vite": "^8.4.5",
+    "vitest": "^5.1.2",
+    "vue-tsc": "^3.4.4"
   }
 }

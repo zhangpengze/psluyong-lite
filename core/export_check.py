@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 
 # 小于这个字节数的图不可能是正常成品（800×600 的空 JPG 也有 5KB 上下）
 MIN_BYTES = 2048
-# 灰度极差小于这个值视为"几乎纯色"：录用通知有文字，正常图极差远超 5
+# 灰度极差小于这个值视为"几乎纯色"：录用图有文字，正常图极差远超 5
 MIN_UNIFORM_RANGE = 5
 # 允许的成品色彩模式：RGB 正常；L（灰度）是合法模板，不算偏色。CMYK/16bit 一律拦
 ALLOWED_MODES = frozenset({"RGB", "L"})

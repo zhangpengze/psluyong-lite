@@ -1,0 +1,275 @@
+/*
+ * 期刊录用助手 · 设计令牌层（tokens）
+ *
+ * 本文件只放 CSS 自定义属性（--xxx: value）与主题元信息（color-scheme），
+ * 不放任何选择器规则、不放组件样式。组件样式全部在 styles.css。
+ *
+ * 分层约定：
+ *   tokens.css  →  变量定义（颜色 / 间距 / 圆角 / 字号 / 行高 / 动效 / 图标 / 控件 / 阴影）
+ *   styles.css  →  reset + 基础层 + 组件层 + 媒体查询
+ * styles.css 首行以 @import './tokens.css' 引入，保证变量先于规则求值。
+ *
+ * 主题机制：暗色是默认值（写在裸 :root 上），亮色靠 document.documentElement
+ * 的 data-theme='light' 属性切换（见 composables/useTheme.ts）。
+ * 因此本文件末尾补了一条 prefers-color-scheme 兜底，切勿删除（原因见该处注释）。
+ *
+ * 迁移自 styles.css，令牌数值与顺序原样保留，禁止在此"顺手优化"。
+ */
+
+:root,
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  --bg: #202124;
+  --bg-deep: #080b13;
+
+  /* 玻璃面：头部/底栏/卡片一律实色半透明底，不再叠加 backdrop-filter。
+     毛玻璃只保留在确认弹窗遮罩一处（见 .modal-scrim），避免"炫技"质感。 */
+  --surface: rgba(255, 255, 255, 0.05);
+  --surface-2: rgba(255, 255, 255, 0.07);
+  --surface-solid: #292b2f;
+  --surface-hover: rgba(255, 255, 255, 0.08);
+  --fill: rgba(255, 255, 255, 0.06);
+  --fill-strong: rgba(255, 255, 255, 0.11);
+
+  --border: rgba(255, 255, 255, 0.13);
+  --border-strong: rgba(148, 180, 255, 0.26);
+
+  --text: #f2f3f5;
+  --muted: #b2b6be;
+  --faint: #8794ae; /* 10–11px 弱文字也要过 AA：在亮填充/悬停表面上约 5.3:1，不能只按纯色底计算 */
+
+  --primary: #82afff;
+  --primary-hover: #98bdff;
+  --primary-soft: rgba(77, 134, 255, 0.15);
+  /* 深色主题的亮蓝底配深色字（约 5.5:1），白字在同款渐变上只有 3.4:1 */
+  --on-primary: #071225;
+  --control-knob: #ffffff;
+
+  --ok: #3ddc97;
+  --ok-soft: rgba(61, 220, 151, 0.13);
+  --warn: #f5b84c;
+  --warn-soft: rgba(245, 184, 76, 0.13);
+  --err: #f87171;
+  --err-soft: rgba(248, 113, 113, 0.13);
+
+  /* 图标/徽章在彩色底上的文字色；深色主题彩色底偏亮用深字，浅色主题彩色底偏深用白字 */
+  --on-ok: #06281c;
+  --on-warn: #3d2a05;
+  --on-err: #3d0a0a;
+  /* 灯箱始终压在暗色遮罩上，文字色与主题无关 */
+  --on-scrim: #e9eef9;
+  --on-scrim-soft: rgba(233, 238, 249, 0.65);
+  /* 暗底上加重投影 = 黑底黑阴影，卡片浮起感只能靠描边撑。
+     改为「亮色 1px 描边 + 大半径黑投影」：轮廓在暗底上可读，
+     投影只负责把层级拉开，不再堆不透明度。 */
+  --shadow: 0 0 0 1px rgba(148, 180, 255, 0.07),
+            0 16px 40px rgba(0, 0, 0, 0.68);
+  --shadow-soft: 0 0 0 1px rgba(148, 180, 255, 0.05),
+                 0 6px 20px rgba(0, 0, 0, 0.42);
+  /* 浮起小控件（switch 滑块、range thumb）共用的一套投影，别再各写各的 */
+  --shadow-knob: 0 1px 3px rgba(0, 0, 0, 0.3);
+
+  --kbd-bg: rgba(255, 255, 255, 0.14);
+  --kbd-border: rgba(255, 255, 255, 0.18);
+  --kbd-color: rgba(255, 255, 255, 0.85);
+  --scrim: rgba(5, 8, 15, 0.78);
+
+  /* 间距：4px 基准的一套刻度，新写规则一律用它，不要再写 5/7/9/11px。
+     仍未 token 化的 px 只剩四类，都有具体理由：
+       - 组件尺寸（24/28/34/38px 按钮高、74/88px 列宽）；
+       - 图标与文字之间的 6px 微间隙（scale 上取 4 太挤、8 太散）；
+       - 图标对齐用的 1~3px 微调（如 kbd 内距、角标上下沉）；
+       - overlay / absolute 定位偏移（right: 10px、scroll-padding 类）。
+     它们不是“同一件事的多个值”，抽成 token 反而会失去具体含义。 */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 32px;
+  --space-8: 40px;
+  /* ===== 间距补充：图标与文字间的微间隙 ===== */
+  --space-1h: 6px;
+
+  /* ===== 圆角刻度：4 档数值 + 2 类形状 =====
+     规则：内嵌元素圆角 = 父级圆角 − 4px（下限 4px） */
+  --r-xs: 4px;      /* 滚动条 thumb、kbd 等极小块 */
+  --r-sm: 6px;      /* 22~24px 方形小按钮、徽章、骨架条、缩略图 */
+  --r-md: 8px;      /* 输入框、按钮、下拉、卡片内嵌面板 */
+  --r-lg: 12px;     /* 顶层容器：卡片、弹窗、toast、设置面板 */
+  --r-pill: 999px;  /* 胶囊：chip / toast / switch / slider / 状态标 */
+  --r-circle: 50%;  /* 圆点、圆形图标底 */
+
+  /* 兼容旧名 */
+  --radius-control: var(--r-md);
+
+  /* ===== 字号 ===== */
+  --fs-mini: 11px;
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-md: 14px;
+
+  /* ===== 行高 ===== */
+  --lh-tight: 1.35;
+  --lh-base: 1.5;
+  --lh-loose: 1.6;
+
+  /* ===== 动效时长 ===== */
+  --dur-fast: 120ms;
+  --dur-base: 160ms;
+  --dur-slow: 220ms;
+  --dur-rise: 260ms;
+
+  /* ===== 图标尺寸 ===== */
+  --ico-xs: 12px;
+  --ico-sm: 14px;
+  --ico-md: 16px;
+  --ico-lg: 20px;
+
+  /* ===== 控件高度 ===== */
+  --ctl-xs: 24px;
+  --ctl-sm: 28px;
+  --ctl-md: 32px;
+  --ctl-lg: 38px;
+
+  /* ===== 焦点光晕 ===== */
+  --shadow-focus: 0 0 0 3px var(--primary-soft);
+
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+
+  --bg: #f5f6f8;
+  --bg-deep: #e6ebf5;
+
+  --surface: rgba(255, 255, 255, 0.62);
+  --surface-2: rgba(30, 42, 80, 0.06);
+  --surface-solid: #ffffff;
+  --surface-hover: rgba(255, 255, 255, 0.92);
+  --fill: rgba(255, 255, 255, 0.7);
+  --fill-strong: #ffffff;
+
+  --border: rgba(30, 42, 80, 0.12);
+  --border-strong: rgba(29, 78, 216, 0.32);
+
+  --text: #1c2434;
+  --muted: #5c6b84;
+  --faint: #636e86; /* 对比度修复：原 #8494ad 仅 2.7:1，小字过不了 AA，压到 4.6:1 仍比 --muted 浅 */
+
+  --primary: #245edb;
+  --primary-hover: #1b45c4;
+  --primary-soft: rgba(29, 78, 216, 0.1);
+  --on-primary: #ffffff;
+  --control-knob: #ffffff;
+
+  --ok: #157347;
+  --ok-soft: rgba(21, 115, 71, 0.1);
+  --warn: #92400e;
+  --warn-soft: rgba(146, 64, 14, 0.1);
+  --err: #dc2626;
+  --err-soft: rgba(220, 38, 38, 0.08);
+
+  --on-ok: #ffffff;
+  --on-warn: #ffffff;
+  --on-err: #ffffff;
+  --on-scrim: #e9eef9;
+  /* lb-sub（作者·模板·时间）是正文级元信息，不是装饰；旧 0.65 在加深后的遮罩上
+     合成 rgb(181, 187, 199)，只有 3.49:1。提到 0.86 后压白卡最差也有 4.79:1。 */
+  --on-scrim-soft: rgba(233, 238, 249, 0.86);
+  --shadow: 0 12px 30px rgba(30, 42, 80, 0.14);
+  --shadow-soft: 0 4px 14px rgba(30, 42, 80, 0.08);
+  --shadow-knob: 0 1px 3px rgba(30, 42, 80, 0.18);
+
+  --kbd-bg: rgba(29, 78, 216, 0.08);
+  --kbd-border: rgba(29, 78, 216, 0.18);
+  --kbd-color: var(--primary); /* 亮色专用：kbd 文字（与 styles.css 亮色 kbd 的 --primary 一致） */
+  /* 加深遮罩（0.45 → 0.72）：旧值在亮底 #eef2f9 上合成 rgb(140, 146, 159)，
+     --on-scrim 仅 2.69:1；0.72 合成 rgb(81, 88, 104) → 6.13:1（图片纯白处
+     最差 rgb(86, 92, 106) / 5.79:1）。
+     使用者：.lightbox 与 .modal-scrim；后者弹窗本体是不透明白底，内部文字色
+     不受影响，只是背后压得更暗一档。 */
+  --scrim: rgba(20, 28, 48, 0.72);
+}
+
+/* ==========================================================================
+ * 首帧兜底（prefers-color-scheme）—— 不要当作重复代码删掉
+ *
+ * 背景：暗色写在裸 :root 上（默认值），亮色靠 JS 往 <html> 写 data-theme 切换。
+ * 而 data-theme 是「启动后异步」才写进去的（useTheme.applyTheme 由 sidecar 启动
+ * 流程回调触发），所以在 JS 跑起来之前的那一帧，:root 只命中默认的暗色。
+ * 系统偏好亮色的用户会看到「先黑一下再变白」的闪烁。
+ *
+ * 做法：用 @media (prefers-color-scheme: light) 包一层 :root:not([data-theme])，
+ * 在「还没有 data-theme 属性」时提前套用亮色变量。一旦 JS 写入 data-theme
+ * （无论 dark 还是 light），:not([data-theme]) 立即不再匹配，规则自动让位。
+ *
+ * 为什么是「复制一套亮色」而不是合并选择器：
+ *   :root[data-theme='light'], :root:not([data-theme]) 这种合并写法会在系统偏好
+ *   为暗时也套用亮色（:not([data-theme]) 照样命中），属于错误实现。
+ *   CSS 没有 mixin，选择器块体无法复用，只能重复一份——这是零漂移成本最低的写法。
+ *   修改亮色时请同步改上面 :root[data-theme='light'] 与这里两处。
+ *
+ * 只需重复「亮色相对暗色有覆盖」的那批变量（即上面 :root[data-theme='light']
+ * 里的全部声明）；间距/圆角/字号/动效/图标/控件等与主题无关的令牌由裸 :root
+ * 提供，此处无需也不应重复。
+ * ========================================================================== */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) {
+    color-scheme: light;
+
+    --bg: #f5f6f8;
+    --bg-deep: #e6ebf5;
+
+    --surface: rgba(255, 255, 255, 0.62);
+    --surface-2: rgba(30, 42, 80, 0.06);
+    --surface-solid: #ffffff;
+    --surface-hover: rgba(255, 255, 255, 0.92);
+    --fill: rgba(255, 255, 255, 0.7);
+    --fill-strong: #ffffff;
+
+    --border: rgba(30, 42, 80, 0.12);
+    --border-strong: rgba(29, 78, 216, 0.32);
+
+    --text: #1c2434;
+    --muted: #5c6b84;
+    --faint: #636e86; /* 对比度修复：原 #8494ad 仅 2.7:1，小字过不了 AA，压到 4.6:1 仍比 --muted 浅 */
+
+    --primary: #245edb;
+    --primary-hover: #1b45c4;
+    --primary-soft: rgba(29, 78, 216, 0.1);
+    --on-primary: #ffffff;
+    --control-knob: #ffffff;
+
+    --ok: #157347;
+    --ok-soft: rgba(21, 115, 71, 0.1);
+    --warn: #92400e;
+    --warn-soft: rgba(146, 64, 14, 0.1);
+    --err: #dc2626;
+    --err-soft: rgba(220, 38, 38, 0.08);
+
+    --on-ok: #ffffff;
+    --on-warn: #ffffff;
+    --on-err: #ffffff;
+    --on-scrim: #e9eef9;
+    /* lb-sub（作者·模板·时间）是正文级元信息，不是装饰；旧 0.65 在加深后的遮罩上
+       合成 rgb(181, 187, 199)，只有 3.49:1。提到 0.86 后压白卡最差也有 4.79:1。 */
+    --on-scrim-soft: rgba(233, 238, 249, 0.86);
+    --shadow: 0 12px 30px rgba(30, 42, 80, 0.14);
+    --shadow-soft: 0 4px 14px rgba(30, 42, 80, 0.08);
+    --shadow-knob: 0 1px 3px rgba(30, 42, 80, 0.18);
+
+    --kbd-bg: rgba(29, 78, 216, 0.08);
+    --kbd-border: rgba(29, 78, 216, 0.18);
+    --kbd-color: var(--primary); /* 亮色专用：kbd 文字（与 styles.css 亮色 kbd 的 --primary 一致） */
+    /* 加深遮罩（0.45 → 0.72）：旧值在亮底 #eef2f9 上合成 rgb(140, 146, 159)，
+       --on-scrim 仅 2.69:1；0.72 合成 rgb(81, 88, 104) → 6.13:1（图片纯白处
+       最差 rgb(86, 92, 106) / 5.79:1）。
+       使用者：.lightbox 与 .modal-scrim；后者弹窗本体是不透明白底，内部文字色
+       不受影响，只是背后压得更暗一档。 */
+    --scrim: rgba(20, 28, 48, 0.72);
+  }
+}

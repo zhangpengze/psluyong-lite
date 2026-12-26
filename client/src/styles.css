@@ -784,8 +784,8 @@ kbd {
 }
 
 /* 转圈图标不在这里定尺寸：RecordTaskStatus 里的 <svg class="bl-spin"> 自带
-   width/height=12（= --ico-xs），原规则只是把同一个值再写一遍。CSS 尺寸会赢过
-   svg 属性，留着它就等于把四档栅格架在 CSS 里、组件改了也不生效。
+   width/height=12，原规则只是把同一个值再写一遍。CSS 尺寸会赢过
+   svg 属性，留着它就等于在 CSS 里重复写死尺寸、组件改了也不生效。
    未作说明就删宽度会留下隐患：新增的 .bl-spin 必须自带 width/height 属性，
    否则 svg 会按默认尺寸铺满行高。flex 与动画不属于尺寸，原样保留。 */
 .busy-line .bl-spin {
@@ -2407,7 +2407,7 @@ button.link:disabled {
   padding: 0;
   border-radius: var(--r-sm);
   overflow: hidden;
-  border: 1px solid var(--border);
+  border: 1px solid var(--img-outline);
   background: var(--fill);
   color: var(--faint);
   cursor: zoom-in;
@@ -2663,7 +2663,7 @@ button.link:disabled {
 .gallery-image:disabled { cursor: default; }
 .gallery-group + .gallery-group { margin-top: 10px }
 .gallery-group .gallery-grid { padding: 10px 0 0 }
-.gallery-image img { width: 100%; height: 100%; min-height: 0; object-fit: contain; display: block; }
+.gallery-image img { width: 100%; height: 100%; min-height: 0; object-fit: contain; display: block; outline: 1px solid var(--img-outline); outline-offset: -1px; }
 .gallery-image span { display: flex; align-items: center; gap: 6px; font-size: var(--fs-xs); }
 .gallery-body { padding: 10px 12px; }
 .gallery-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

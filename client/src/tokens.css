@@ -34,6 +34,8 @@
 
   --border: rgba(255, 255, 255, 0.13);
   --border-strong: rgba(148, 180, 255, 0.26);
+  /* 图片描边：纯中性低透明度，不带色调，避免拾取底色在图片边缘显脏（better-ui） */
+  --img-outline: oklch(1 0 0 / 0.1);
 
   --text: #f2f3f5;
   --muted: #b2b6be;
@@ -89,7 +91,6 @@
   --space-5: 20px;
   --space-6: 24px;
   --space-7: 32px;
-  --space-8: 40px;
   /* ===== 间距补充：图标与文字间的微间隙 ===== */
   --space-1h: 6px;
 
@@ -109,7 +110,6 @@
   --fs-mini: 11px;
   --fs-xs: 12px;
   --fs-sm: 13px;
-  --fs-md: 14px;
 
   /* ===== 行高 ===== */
   --lh-tight: 1.35;
@@ -121,12 +121,6 @@
   --dur-base: 160ms;
   --dur-slow: 220ms;
   --dur-rise: 260ms;
-
-  /* ===== 图标尺寸 ===== */
-  --ico-xs: 12px;
-  --ico-sm: 14px;
-  --ico-md: 16px;
-  --ico-lg: 20px;
 
   /* ===== 控件高度 ===== */
   --ctl-xs: 24px;
@@ -155,6 +149,7 @@
 
   --border: rgba(30, 42, 80, 0.12);
   --border-strong: rgba(29, 78, 216, 0.32);
+  --img-outline: oklch(0 0 0 / 0.1);
 
   --text: #1c2434;
   --muted: #5c6b84;
@@ -233,6 +228,7 @@
 
     --border: rgba(30, 42, 80, 0.12);
     --border-strong: rgba(29, 78, 216, 0.32);
+    --img-outline: oklch(0 0 0 / 0.1);
 
     --text: #1c2434;
     --muted: #5c6b84;

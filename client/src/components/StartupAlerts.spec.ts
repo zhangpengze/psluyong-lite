@@ -40,4 +40,26 @@ describe('启动提示', () => {
     expect(wrapper.text()).toContain('期刊列表更新失败')
     expect(wrapper.text()).not.toContain('模板目录不存在')
   })
+
+  it('启动失败文案明确区分本机内置服务与主管服务器，并提供本机服务重试', async () => {
+    const wrapper = mount(StartupAlerts, {
+      props: {
+        loadError: '本机服务启动失败（与主管服务器无关）',
+        configured: true,
+        comAvailable: true,
+        comError: '',
+        psMissing: false,
+        route: 'main',
+        templateError: '',
+        templateWarning: '',
+      },
+    })
+
+    expect(wrapper.text()).toContain('本机内置服务')
+    expect(wrapper.text()).toContain('与主管服务器无关')
+    expect(wrapper.text()).toContain('无需联网')
+    expect(wrapper.get('button').text()).toContain('重试启动本机服务')
+    await wrapper.get('button').trigger('click')
+    expect(wrapper.emitted('retry')).toHaveLength(1)
+  })
 })

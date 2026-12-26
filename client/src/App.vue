@@ -233,7 +233,7 @@ async function startAfterReady() {
   offerSetup()
 }
 
-/** 错误卡片上的「重试连接」：重新等 sidecar，成功后再走一遍启动流程 */
+/** 错误卡片上的「重试启动本机服务」：重新等 sidecar，成功后再走一遍启动流程 */
 async function retryBoot() {
   if (bootingRequest) return
   bootingRequest = true

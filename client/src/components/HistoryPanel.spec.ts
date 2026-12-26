@@ -23,8 +23,8 @@ describe('HistoryPanel（拆分后）', () => {
     })
     expect(wrapper.find('.skeleton').exists()).toBe(true)
 
-    // load() 请求失败 -> error（失败时机取决于环境，轮询等待）
-    await vi.waitFor(() => expect(wrapper!.find('.result.fail').exists()).toBe(true), { timeout: 3000 })
+    // load() 请求失败 -> 温和离线横幅（失败时机取决于环境，轮询等待）
+    await vi.waitFor(() => expect(wrapper!.find('.result.warn').exists()).toBe(true), { timeout: 3000 })
     expect(wrapper.findComponent(HistoryStates).exists()).toBe(true)
     expect(wrapper.text()).toContain('重新加载')
 
@@ -37,11 +37,11 @@ describe('HistoryPanel（拆分后）', () => {
     wrapper = mount(HistoryPanel, {
       props: { version: 0, config: null, templates: [], partners: [] },
     })
-    await vi.waitFor(() => expect(wrapper!.find('.result.fail').exists()).toBe(true), { timeout: 3000 })
+    await vi.waitFor(() => expect(wrapper!.find('.result.warn').exists()).toBe(true), { timeout: 3000 })
     vi.mocked(api.history).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
-    await wrapper.get('.result.fail button').trigger('click')
+    await wrapper.get('.result.warn button').trigger('click')
     expect(wrapper.find('.skeleton').exists()).toBe(true)
-    expect(wrapper.find('.result.fail').exists()).toBe(false)
+    expect(wrapper.find('.result.warn').exists()).toBe(false)
     finish(result)
     await flushPromises()
   })
@@ -192,7 +192,7 @@ describe('HistoryPanel（拆分后）', () => {
     wrapper.unmount()
     wrapper = mount(HistoryPanel, { props: { ...props, serverOk: false, config: { ...config, employee_name: '另一员工' } } })
     await flushPromises()
-    expect(wrapper.find('.result.fail').exists()).toBe(true)
+    expect(wrapper.find('.result.warn').exists()).toBe(true)
     expect(wrapper.find('.rec-row').exists()).toBe(false)
   })
 })

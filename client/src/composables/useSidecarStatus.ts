@@ -131,7 +131,7 @@ export function useSidecarStatus(opts: SidecarStatusOptions) {
       }
       return true
     } catch (e) {
-      if (!quiet && seq === statusSeq) loadError.value = e instanceof Error ? e.message : '本地服务连接失败'
+      if (!quiet && seq === statusSeq) loadError.value = e instanceof Error ? e.message : '本机服务连接失败'
       return false
     }
   }

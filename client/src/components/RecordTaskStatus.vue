@@ -110,7 +110,7 @@ async function copyPath() {
 
 <template>
   <!-- 生成中只留一行关键警告；心跳过期时追加一句。
-       配置缺项不在这里重复：那句话就在主按钮上（按钮自己变成「去配置：…」），
+       配置缺项不在这里重复：那句话就在主按钮上（缺姓名时按钮变成「去配置：姓名」），
        同一个窗口里两处说一件事只会让 360px 更挤。 -->
   <div v-if="busy" class="busy-line" role="status">
     <svg class="bl-spin" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">

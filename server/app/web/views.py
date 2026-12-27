@@ -453,9 +453,9 @@ def generation_issues():
     code = (request.args.get("code") or "").strip()
     return render_template(
         "generation_issues.html",
-        fault_groups=list_issues(100, datetimes=True),
+        fault_groups=list_issues(100, datetimes=True, code=code, outcome=outcome),
         events=list_events(100, datetimes=True, outcome=outcome, code=code),
-        recovery=recovery_summary(),
+        recovery=recovery_summary(code=code, outcome=outcome),
         outcome=outcome,
         code=code,
         outcome_labels=OUTCOME_LABELS,
@@ -475,6 +475,11 @@ def generation_issue_status(issue_key: str):
     except ValueError:
         changed = False
     if changed:
+        log_action(
+            "generation_issue_status",
+            target=issue_key,
+            detail=f"问题状态调整为 {status}",
+        )
         flash("问题状态已更新", "success")
     else:
         flash("问题不存在或状态无效", "error")

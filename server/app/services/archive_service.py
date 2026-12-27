@@ -814,39 +814,6 @@ def run_due(now=None) -> dict:
     return {"year": year, "ran": True, "status": started.status}
 
 
-def due_summary(now=None) -> dict:
-    """给无人值守场景补充当前到期/遗留批次的摘要。"""
-    year = due_year(now)
-    run = (
-        ArchiveRun.query.filter(
-            ArchiveRun.status.in_((RUN_PENDING, RUN_RUNNING, RUN_FAILED))
-        )
-        .order_by(ArchiveRun.year.desc())
-        .first()
-    )
-    return {
-        "due_year": year,
-        "unfinished_year": run.year if run else None,
-        "unfinished_status": run.status if run else None,
-    }
-
-
-def has_archive_work(now=None) -> bool:
-    """到期但尚无可归档成功记录时不安排启动补跑。"""
-    year = due_year(now)
-    if year is None:
-        return False
-    run = ArchiveRun.query.filter_by(year=year).first()
-    if run is not None and run.status == RUN_VERIFIED:
-        return False
-    return Record.query.filter(
-        Record.work_date >= date(year, 1, 1),
-        Record.work_date <= date(year, 12, 31),
-        Record.is_deleted.is_(False),
-        Record.status == STATUS_SUCCESS,
-    ).first() is not None
-
-
 def list_runs() -> list[ArchiveRun]:
     return ArchiveRun.query.order_by(ArchiveRun.year.desc()).all()
 

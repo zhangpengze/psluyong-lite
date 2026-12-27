@@ -298,3 +298,35 @@ def test_cli_style_password_change_invalidates_existing_session(app, client, cle
         account.set_password("after-cli-pass")
         db.session.commit()
     assert client.get("/dashboard").status_code == 302
+
+
+def test_self_password_change_requires_csrf(app, client, clean_db):
+    _add_account(app, "acct_csrf", "old-pass-123")
+    assert post_login(client, "acct_csrf", "old-pass-123").status_code == 302
+
+    missing = client.post(
+        "/account/password",
+        data={
+            "current_password": "old-pass-123",
+            "password": "new-pass-456",
+            "password_confirm": "new-pass-456",
+        },
+    )
+    assert missing.status_code == 403
+    assert 'role="alert"' in missing.get_data(as_text=True)
+    with app.app_context():
+        account = AdminUser.query.filter_by(username="acct_csrf").one()
+        assert account.check_password("old-pass-123")
+        assert not account.check_password("new-pass-456")
+
+
+def test_restore_account_confirm_is_not_marked_danger(admin_client, app, clean_db):
+    user_id = _add_account(app, "acct_disabled", "pass-disabled-1")
+    with app.app_context():
+        user = db.session.get(AdminUser, user_id)
+        user.is_active = False
+        db.session.commit()
+
+    page = admin_client.get("/accounts").get_data(as_text=True)
+    assert 'data-confirm="恢复账号"' in page
+    assert 'data-confirm-danger="false"' in page

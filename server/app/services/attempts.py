@@ -207,6 +207,12 @@ def stability(start, end, template=None):
                   unresolved=sum(row["final"] != STATUS_SUCCESS for row in records.values()),
                   technical=True)
     if template:
+        for v in versions.values():
+            total = v["attempts"]
+            success = total - v["failed"]
+            v["success"] = success
+            v["rate"] = round(success * 100 / total, 1) if total else None
+            v["low_sample"] = total < 5
         result["versions"] = dict(versions)
         monthly = defaultdict(lambda: dict(count=0, first=0, final=0))
         for row in records.values():

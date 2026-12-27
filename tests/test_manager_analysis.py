@@ -300,3 +300,59 @@ def test_worker_version_and_fields(tmp_path):
     fields = record_fields(SimpleNamespace(employee_name="测试"),tmp_path,
                            dict(success=True,template_version=first),"")
     assert fields["attempt_key"]=="a"*32 and fields["template_version"]==first
+
+
+def test_template_version_rate_and_low_sample_hint(app, admin_client, client, clean_db):
+    """模板版本成功率按成功尝试数/全部尝试数计算，少于 5 次提示样本少。"""
+    from server.app.services.attempts import stability
+    from tests.conftest import API_KEY
+
+    day = business_today()
+    low_ver = "c" * 64
+    high_ver = "d" * 64
+
+    # 低样本版本：2 次成功（< 5，应标 low_sample=True）
+    for i in range(2):
+        resp = client.post("/api/v1/records", headers={"X-API-Key": API_KEY}, data={
+            "employee_name": "编辑", "author": f"作者{i}", "title": f"低样本{i}",
+            "template_name": "测试模板", "journal_name": "版本期刊", "partner_name": "代理",
+            "status": "success", "attempt_key": f"{i:032x}",
+            "template_version": low_ver, "attempt_at": f"{day}T09:0{i}:00+08:00",
+        })
+        assert resp.status_code == 201
+
+    # 充足样本版本：4 次成功 + 1 次关联失败事件 = 5 次尝试，成功率 80.0%，low_sample=False
+    retry_job = "2" * 64
+    assert client.post("/api/v1/generation-events", headers={"X-API-Key": API_KEY}, json={
+        "event_id": "f" * 32, "job_key": retry_job, "outcome": "faulted", "phase": "render",
+        "error_code": "RENDER.OUTPUT_INVALID", "employee_name": "编辑",
+        "template_name": "测试模板", "partner_name": "代理",
+        "template_version": high_ver, "started_at": f"{day}T10:00:00+08:00",
+    }).status_code == 201
+    for i in range(4):
+        data = {
+            "employee_name": "编辑", "author": f"高作者{i}", "title": f"高样本{i}",
+            "template_name": "测试模板", "journal_name": "版本期刊", "partner_name": "代理",
+            "status": "success", "attempt_key": f"{(100 + i):032x}",
+            "template_version": high_ver, "attempt_at": f"{day}T10:1{i}:00+08:00",
+        }
+        if i == 0:
+            data["job_key"] = retry_job
+        assert client.post("/api/v1/records", headers={"X-API-Key": API_KEY}, data=data).status_code == 201
+
+    with app.app_context():
+        versions = stability(day, day, "版本期刊")["versions"]
+    assert versions[low_ver]["attempts"] == 2
+    assert versions[low_ver]["success"] == 2
+    assert versions[low_ver]["rate"] == 100.0
+    assert versions[low_ver]["low_sample"] is True
+    assert versions[high_ver]["attempts"] == 5
+    assert versions[high_ver]["success"] == 4
+    assert versions[high_ver]["failed"] == 1
+    assert versions[high_ver]["rate"] == 80.0
+    assert versions[high_ver]["low_sample"] is False
+
+    page = admin_client.get("/template-analysis", query_string={"name": "版本期刊"}).text
+    assert "成功率 100.0%（样本少）" in page
+    assert "成功率 80.0%" in page
+    assert "成功率 80.0%（样本少）" not in page

@@ -6,23 +6,7 @@ COM 连接本身用版本无关的 ProgID，识别不到也不拦生成。
 
 from __future__ import annotations
 
-import os
-
 from .ps_detect import PSInstall, detect_photoshop
-
-
-def _ps_version(ps_path: str) -> str:
-    """读 Photoshop.exe 的文件版本，读不到就留空（不影响生成）"""
-    if not ps_path or not os.path.exists(ps_path):
-        return ""
-    try:
-        import win32api  # type: ignore
-
-        info = win32api.GetFileVersionInfo(ps_path, "\\")
-        ms, ls = info["FileVersionMS"], info["FileVersionLS"]
-        return f"{ms >> 16}.{ms & 0xFFFF}.{ls >> 16}"
-    except Exception:  # noqa: BLE001
-        return ""
 
 
 def _resolve_ps(cfg) -> PSInstall:

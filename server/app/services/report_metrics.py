@@ -39,11 +39,6 @@ def previous(kind, start, end):
     return start - (end - start) - DAY, start - DAY
 
 
-def failure_category():
-    # 业务报表不再从自由文本猜错误类别；结构化错误码在 generation_issues。
-    return ""
-
-
 def _partner_rows(start, end, prior, cutoff):
     key, day = partner_column(), Record.work_date
     now = day.between(start, end)

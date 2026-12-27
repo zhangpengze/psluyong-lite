@@ -28,7 +28,7 @@ def index():
     # 旧链接里的 matrix 一律落回期刊列表；交叉矩阵只在数据总览与报表维护。
     choices = {"list": "期刊统计", "idle": "30 天无记录"}
     if view not in choices:
-        view = "idle" if view == "idle" else "list"
+        view = "list"
     rows = report["rows"]
     if not name:
         rows = [r for r in rows if query.casefold() in r["name"].casefold()

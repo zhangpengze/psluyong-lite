@@ -349,3 +349,32 @@ def test_nightly_disk_check_exception_does_not_break_run(app, monkeypatch, caplo
 
     assert "磁盘占用检查失败" in caplog.text
     assert calls["backup"] and calls["disk"]  # 前序步骤确实执行过
+
+
+def test_diagnostics_retention_job_records_failure_and_recovers(
+    app, backend, ops_states, monkeypatch
+):
+    """诊断事件清理失败应写入 ops_state，后续成功后恢复为 ok。"""
+    from server.app.services import diagnostics_retention as dr_mod
+
+    sched = _start(app, backend)
+    job_fn = sched.jobs["diagnostics_retention"]["func"]
+
+    def boom():
+        raise RuntimeError("db locked")
+
+    monkeypatch.setattr(dr_mod, "purge_expired", boom)
+    job_fn()
+    failed = ops_states("diagnostics_retention")
+    assert failed is not None and failed.status == "failed"
+    assert "RuntimeError: db locked" in failed.detail
+
+    monkeypatch.setattr(
+        dr_mod,
+        "purge_expired",
+        lambda: {"enabled": True, "days": 90, "events": 7},
+    )
+    job_fn()
+    recovered = ops_states("diagnostics_retention")
+    assert recovered is not None and recovered.status == "ok"
+    assert "清理 7 条事件" in recovered.detail

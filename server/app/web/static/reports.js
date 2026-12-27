@@ -69,7 +69,8 @@
       var ok = await confirmDialog({
         title: '按实时记录生成 ' + day + ' 的日报？',
         message: '写入当日数据库存档；统计有变化时保留旧版本。本次不发送消息。',
-        okText: saveButton.textContent
+        okText: saveButton.textContent,
+        danger: false
       });
       if (!ok) return;
 

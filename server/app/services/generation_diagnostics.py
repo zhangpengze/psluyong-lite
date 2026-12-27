@@ -11,6 +11,8 @@ import logging
 import re
 from datetime import datetime, timezone
 
+from sqlalchemy import select
+
 from ..db import db, utcnow
 from ..models import GenerationEvent, GenerationIssue, Record
 
@@ -242,8 +244,24 @@ def list_events(limit: int = 100, offset: int = 0, *, datetimes: bool = False,
     return [row.to_dict(datetimes=datetimes) for row in rows]
 
 
-def list_issues(limit: int = 50, *, datetimes: bool = False) -> list[dict]:
-    rows = GenerationIssue.query.order_by(GenerationIssue.last_seen.desc()).limit(min(limit, 200)).all()
+def list_issues(limit: int = 50, *, datetimes: bool = False,
+                code: str = "", outcome: str = "") -> list[dict]:
+    query = GenerationIssue.query
+    if code:
+        query = query.filter(GenerationIssue.error_code == code)
+    if outcome in OUTCOMES:
+        # 问题分组没有 outcome 列；它的事实来源是事件，所以按"该问题在
+        # 这个结果下出现过"来筛，KPI 与事件表才不会给出两套范围。
+        seen = (
+            select(GenerationEvent.issue_key)
+            .where(
+                GenerationEvent.outcome == outcome,
+                GenerationEvent.issue_key.isnot(None),
+                GenerationEvent.issue_key != "",
+            )
+        )
+        query = query.filter(GenerationIssue.issue_key.in_(seen))
+    rows = query.order_by(GenerationIssue.last_seen.desc()).limit(min(limit, 200)).all()
     return [row.to_dict(datetimes=datetimes) for row in rows]
 
 
@@ -261,20 +279,34 @@ def set_issue_status(issue_key: str, status: str) -> bool:
     return True
 
 
-def recovery_summary() -> dict:
+def recovery_summary(*, code: str = "", outcome: str = "") -> dict:
     """按同一作品 job_key 判断：先异常、后成功算已恢复。
 
     只在有 job_key 的事件里判断；旧记录没有此标识时不猜测，避免把同名稿件误合并。
+
+    筛选只决定"统计哪些任务"，命中的任务仍按它的完整事件历史判定恢复与否：
+    按错误码筛选时成功那次的错误码为空，若直接筛事件会把已恢复误判成未恢复。
     """
-    events = (
-        GenerationEvent.query.filter(GenerationEvent.job_key != "")
-        .order_by(GenerationEvent.started_at, GenerationEvent.id).all()
-    )
+    base = GenerationEvent.query.filter(GenerationEvent.job_key != "")
+    wanted = None
+    if code or outcome in OUTCOMES:
+        probe = base
+        if code:
+            probe = probe.filter(GenerationEvent.error_code == code)
+        if outcome in OUTCOMES:
+            probe = probe.filter(GenerationEvent.outcome == outcome)
+        wanted = {
+            (row.employee_name, row.machine, row.job_key) for row in probe.all()
+        }
+    events = base.order_by(GenerationEvent.started_at, GenerationEvent.id).all()
     grouped = {}
     for event in events:
         # job_key 只标识同一员工的本机作品。不同员工或设备即使生成算法
         # 意外碰撞同一串，也不能被拼成一个恢复故事。
-        grouped.setdefault((event.employee_name, event.machine, event.job_key), []).append(event)
+        key = (event.employee_name, event.machine, event.job_key)
+        if wanted is not None and key not in wanted:
+            continue
+        grouped.setdefault(key, []).append(event)
     recovered = unresolved = 0
     for rows in grouped.values():
         last = rows[-1].outcome

@@ -149,7 +149,7 @@ def register_template_routes(app: Flask, _client=None) -> None:
         if name in cfg.template_catalog:
             catalog = dict(cfg.template_catalog)
             catalog.pop(name, None)
-            update_config({"template_catalog": catalog})
+            cfg = update_config({"template_catalog": catalog})
         return jsonify({"ok": True, "items": list_local_templates(cfg)})
 
     @app.post("/templates/settings")

@@ -14,6 +14,10 @@
     return el;
   }
 
+  // 页面加载即建宿主：遮罩打开时 ui.js 按 #toast-host 设 inert，若等到第一次
+  // toast 才创建，弹窗开着期间新弹的提示会成为背景里唯一的可聚焦孤岛。
+  host();
+
   window.toast = function (message, type) {
     type = type || 'info';
     var item = document.createElement('div');

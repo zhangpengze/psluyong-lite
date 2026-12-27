@@ -69,7 +69,7 @@
         <h2>本期 PSD 模板版本 <span class="card-meta">按文件内容区分</span></h2>
         {% for version, row in analysis.attempts.versions.items() %}
         <div class="mix-line"><b>{{ '未知版本' if version == '未知' else '版本 ' ~ loop.index }}</b>
-          <code>{{ version[:12] }}</code><span>{{ row.attempts }} 个 · 失败 {{ row.failed }} 个</span></div>
+          <code>{{ version[:12] }}</code><span>{{ row.attempts }} 个 · 失败 {{ row.failed }} 个{% if row.rate is not none %} · 成功率 {{ row.rate }}%{% endif %}{% if row.low_sample %}（样本少）{% endif %}</span></div>
         {% else %}<div class="empty tight">暂无版本记录</div>{% endfor %}
       </details>
     </section>

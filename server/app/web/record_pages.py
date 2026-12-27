@@ -26,7 +26,13 @@ def records():
         start = end = exact.work_date
     else:
         def ui_date(raw: str | None, default: date) -> date:
-            return datetime.strptime(raw, "%Y-%m-%d").date() if raw else default
+            if not raw:
+                return default
+            text = raw.strip()
+            parsed = datetime.strptime(text, "%Y-%m-%d").date()
+            if text != parsed.isoformat():
+                raise ValueError("日期须为 YYYY-MM-DD 格式")
+            return parsed
 
         try:
             start = ui_date(raw_start, today - timedelta(days=6))

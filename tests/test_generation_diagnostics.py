@@ -176,3 +176,66 @@ def test_invalid_job_key_is_blanked_with_warning(client, clean_db, caplog):
     assert "job_key 非 64 位十六进制已置空" in caplog.text
     with client.application.app_context():
         assert GenerationEvent.query.one().job_key == ""
+
+
+def test_issue_daily_rollup_uses_business_day_not_utc_day(app, clean_db):
+    """清理前的按日归集按业务日切，不能用 SQL 的 func.date() 按 UTC 日切。
+
+    UTC 20:00 在业务时区（Asia/Shanghai）已是次日 04:00，按 UTC 日会把
+    同一天的次数拆到两个 day 上，与 business_today() 的日界线差 8 小时。
+    """
+    from datetime import date, datetime
+
+    from server.app.db import db
+    from server.app.models import GenerationIssueDaily
+    from server.app.services.diagnostics_retention import purge_expired
+
+    with app.app_context():
+        db.session.add(GenerationEvent(
+            event_id="p" * 32,
+            outcome="faulted",
+            phase="render",
+            error_code="PS.TIMEOUT",
+            issue_key="PS.TIMEOUT:render",
+            employee_name="夜班",
+            machine="PC-NIGHT",
+            started_at=datetime(2020, 1, 1, 20, 0),
+        ))
+        db.session.commit()
+
+        result = purge_expired(retention_days=1)
+
+        assert result == {"enabled": True, "days": 1, "events": 1}
+        daily = GenerationIssueDaily.query.one()
+        assert daily.day == date(2020, 1, 2), "UTC 日是 01-01，业务日已是 01-02"
+        assert daily.occurrences == 1
+        assert GenerationEvent.query.count() == 0
+
+
+def test_recovery_scope_filter_counts_jobs_not_events(client, clean_db):
+    """按错误码筛只决定看哪些任务，任务内部仍按完整历史判定恢复。
+
+    成功那次的错误码不是失败码，若直接筛事件，已恢复会被误判成未恢复。
+    """
+    from server.app.services.generation_diagnostics import recovery_summary
+
+    job = "9" * 64
+    fault = payload(
+        job_key=job, employee_name="筛选", outcome="faulted",
+        error_code="PS.TIMEOUT", phase="render",
+        started_at="2026-02-01T08:00:00+08:00",
+    )
+    ok = payload(
+        event_id="b" * 32, job_key=job, employee_name="筛选", outcome="succeeded",
+        phase="save", started_at="2026-02-01T09:00:00+08:00",
+    )
+    for event in (fault, ok):
+        assert client.post("/api/v1/generation-events", json=event, headers=AUTH).status_code == 201
+
+    with client.application.app_context():
+        assert recovery_summary()["recovered"] == 1
+        assert recovery_summary(code="PS.TIMEOUT") == {
+            "jobs": 1, "recovered": 1, "unresolved": 0,
+        }
+        assert recovery_summary(code="NO.SUCH.CODE")["jobs"] == 0
+        assert recovery_summary(outcome="succeeded")["recovered"] == 1

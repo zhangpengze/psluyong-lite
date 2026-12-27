@@ -80,7 +80,7 @@
               {% if sole_admin %}<span class="account-note">唯一的有效管理员不能降级</span>{% endif %}
             </form>
 
-            <form class="account-control" method="post" action="{{ url_for('accounts.update_status', user_id=u.id) }}" data-confirm="{{ '停用账号' if u.is_active else '恢复账号' }}" data-confirm-message="{{ '停用后旧会话立即失效，且无法再登录。确定继续？' if u.is_active else '恢复后该账号可以重新登录。确定继续？' }}">
+            <form class="account-control" method="post" action="{{ url_for('accounts.update_status', user_id=u.id) }}" data-confirm="{{ '停用账号' if u.is_active else '恢复账号' }}" data-confirm-message="{{ '停用后旧会话立即失效，且无法再登录。确定继续？' if u.is_active else '恢复后该账号可以重新登录。确定继续？' }}" data-confirm-danger="{{ 'true' if u.is_active else 'false' }}">
               <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
               <input type="hidden" name="action" value="{{ 'disable' if u.is_active else 'enable' }}">
               <span class="account-label">登录状态</span>
@@ -100,10 +100,11 @@
               <div class="account-reset-fields">
                 <input id="reset-{{ u.id }}" name="password" type="password" required
                        minlength="{{ min_password_length }}" maxlength="{{ max_password_length }}"
-                       autocomplete="new-password" placeholder="新密码">
-                <input name="password_confirm" type="password" required
+                       autocomplete="new-password" aria-label="{{ u.username }} 新密码" placeholder="新密码">
+                <label class="sr-only" for="reset-confirm-{{ u.id }}">{{ u.username }} 确认新密码</label>
+                <input id="reset-confirm-{{ u.id }}" name="password_confirm" type="password" required
                        minlength="{{ min_password_length }}" maxlength="{{ max_password_length }}"
-                       autocomplete="new-password" aria-label="{{ u.username }} 确认新密码" placeholder="再次输入">
+                       autocomplete="new-password" placeholder="再次输入">
                 <button class="btn ghost sm" type="submit">重置密码</button>
               </div>
             </form>

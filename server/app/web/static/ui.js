@@ -15,7 +15,7 @@
   /* 遮罩打开时把页面主体设为 inert：Tab 与读屏都进不到背景内容；
      遮罩本身在 .shell 之外，不受影响 */
   function setBackgroundInert(on) {
-    ['.shell', '.skip-link'].forEach(function (sel) {
+    ['.shell', '.skip-link', '#runtime-stale', '#toast-host'].forEach(function (sel) {
       var el = document.querySelector(sel);
       if (!el) return;
       if (on) el.setAttribute('inert', '');
@@ -222,7 +222,7 @@
       title: form.dataset.confirm || '请确认',
       message: form.dataset.confirmMessage || '',
       okText: form.dataset.confirm || '确认',
-      danger: true
+      danger: form.dataset.confirmDanger !== 'false'
     });
     if (!ok) return;
     form.dataset.confirmed = '1';

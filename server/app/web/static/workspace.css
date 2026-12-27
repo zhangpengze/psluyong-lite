@@ -148,16 +148,6 @@
   .record-context :not(:last-child)::after {content:" · "}
   .record-context .record-journal::before {content:"所属期刊 "}
   .record-context .record-partner::before {content:"代理 "}
-  .sidebar nav {scrollbar-width:thin;--nav-start:0px;--nav-end:0px;
-    mask-image:linear-gradient(to right,transparent,#000 var(--nav-start),#000 calc(100% - var(--nav-end)),transparent)}
-  .sidebar nav.nav-right {--nav-end:32px}
-  .sidebar nav.nav-left {--nav-start:32px}
-  .sidebar:has(nav.nav-right)::after,.sidebar:has(nav.nav-left)::before {
-    position:absolute;bottom:10px;color:var(--sidebar-text);background:var(--sidebar-bg);font-size:20px;
-    line-height:32px;width:14px;text-align:center;pointer-events:none;z-index:2
-  }
-  .sidebar:has(nav.nav-right)::after {content:"›";right:4px}
-  .sidebar:has(nav.nav-left)::before {content:"‹";left:4px}
   .directory-list tr>td:first-child {min-width:135px!important;max-width:155px!important}
 }
 
@@ -165,8 +155,8 @@
 .reliability summary {cursor:pointer;color:var(--text)}
 .reliability small {font-size:12px}
 
-.flash.warn { border-color: var(--orange-soft); background: var(--orange-soft); color: var(--orange); }
-.flash.danger { border-color: var(--red-line); background: var(--red-soft); color: var(--red); }
+.flash.warn { border: 1px solid var(--orange-line); background: var(--orange-soft); color: var(--orange); }
+.flash.danger { border: 1px solid var(--red-line); background: var(--red-soft); color: var(--red); }
 .storage-actions { display:flex; align-items:center; flex-wrap:wrap; gap:var(--space-3); }
 .storage-actions select { min-width:130px; }
 .storage-error td { color:var(--red); background:var(--red-soft); white-space:pre-wrap; overflow-wrap:anywhere; }

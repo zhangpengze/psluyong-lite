@@ -113,9 +113,3 @@ def partner_daily(start: date, end: date) -> dict[str, list[int]]:
     for name, work_date, count in rows:
         series.setdefault(name, [0] * days)[(work_date - start).days] += count
     return series
-
-
-def prev_window(start: date, end: date) -> tuple[date, date]:
-    days = (end - start).days + 1
-    prev_end = start - timedelta(days=1)
-    return prev_end - timedelta(days=days - 1), prev_end

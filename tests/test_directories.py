@@ -168,6 +168,25 @@ def test_partner_merge_can_be_split_back_to_separate_entities(app, client, clean
         assert restored.to_dict()["standard_partner_name"] == "乙文化"
 
 
+def test_partner_name_lookup_folds_case_symmetrically(app, clean_db):
+    """DB 列与查询入参都交给 SQL 的 lower()，非 ASCII 名称才查得到。
+
+    以前 Python 侧用 casefold()、DB 侧用 SQLite 只折叠 ASCII 的 lower()，
+    两边口径不同：alias 存 "ÄÖÜ" 时按 "ÄÖÜ" 查会被折叠成 "äöü" 而落空。
+    """
+    from server.app.models import PartnerAlias
+    from server.app.services.partner_names import canonical_name
+
+    with app.app_context():
+        db.session.add(PartnerAlias(alias="ÄÖÜ", canonical="甲文化", kind="merge"))
+        db.session.add(PartnerAlias(alias="ABC", canonical="乙文化", kind="merge"))
+        db.session.commit()
+
+        assert canonical_name("ÄÖÜ") == "甲文化"
+        # ASCII 大小写不敏感的既有行为不能被这次统一破坏。
+        assert canonical_name("abc") == "乙文化"
+
+
 def test_explicit_journal_keeps_psd_names_separate_but_in_same_stat(
     app, client, clean_db
 ):

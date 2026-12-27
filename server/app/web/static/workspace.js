@@ -101,15 +101,6 @@
   }
   requestAnimationFrame(revealActiveNav);
   window.addEventListener('resize', revealActiveNav);
-  const nav = document.querySelector('.sidebar nav');
-  function navHints() {
-    if (!nav) return;
-    nav.classList.toggle('nav-left',nav.scrollLeft > 2);
-    nav.classList.toggle('nav-right',nav.scrollWidth-nav.clientWidth-nav.scrollLeft > 2);
-  }
-  nav?.addEventListener('scroll',navHints,{passive:true});
-  if (nav) new ResizeObserver(navHints).observe(nav);
-  navHints();
   function syncRail() {
     label(rail, root.classList.contains('compact-nav') ? '展开导航' : '折叠导航');
   }
@@ -175,8 +166,11 @@
         if (manual) toast('检查失败，仍显示上次结果', 'error');
       } finally {
         clearTimeout(timer);
-        button.textContent = '重新检查';
-        button.removeAttribute('aria-busy');
+        const currentButton = panel.querySelector('#health-refresh');
+        if (currentButton) {
+          currentButton.textContent = '重新检查';
+          currentButton.removeAttribute('aria-busy');
+        }
         loading = false;
       }
     }

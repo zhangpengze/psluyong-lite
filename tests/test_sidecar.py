@@ -743,6 +743,7 @@ def test_delete_template_removes_file(sc, configured):
     assert result["ok"] is True
     assert "要删的" not in [i["name"] for i in result["items"]]
     assert not (Path(configured.template_dir) / "要删的.psd").exists()
+    assert "要删的.psd" not in load_config().template_catalog
 
 
 def test_delete_blocks_path_traversal(sc, configured):

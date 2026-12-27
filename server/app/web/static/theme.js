@@ -28,9 +28,23 @@
     btn.setAttribute('aria-label', btn.title);
   }
 
+  function suppressThemeTransitions() {
+    var style = document.createElement('style');
+    style.textContent = '*,*::before,*::after{transition:none !important}';
+    document.head.appendChild(style);
+    void document.documentElement.offsetHeight;
+    var restore = function () { style.remove(); };
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(function () { requestAnimationFrame(restore); });
+    } else {
+      setTimeout(restore, 0);
+    }
+  }
+
   window.cycleTheme = function () {
     var next = THEME_NEXT[readTheme()];
     try { localStorage.setItem(THEME_KEY, next); } catch (e) { /* 忽略 */ }
+    suppressThemeTransitions();
     applyTheme(next);
     syncThemeButton();
   };

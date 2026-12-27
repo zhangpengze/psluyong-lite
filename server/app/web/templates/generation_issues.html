@@ -7,6 +7,17 @@
     <h1>生成异常</h1>
     <div class="sub">用于定位软件、环境与模板问题；这里的记录不计入投稿成果统计。</div>
   </div>
+  {# 筛选放在页头：它作用于上方 KPI、问题分组与下方事件表，整页同一口径。
+     放进事件卡片会让人以为只筛事件表。 #}
+  <form class="generation-filters" method="get">
+    <select name="outcome" aria-label="结果筛选">
+      {% for value,label in [('','全部结果'),('faulted','失败'),('interrupted','结果未知'),('rejected','已拒绝'),('cancelled','已取消'),('succeeded','成功')] %}
+      <option value="{{ value }}" {% if outcome == value %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+    <input type="search" name="code" value="{{ code }}" placeholder="错误码" aria-label="错误码筛选">
+    <button class="btn ghost sm" type="submit">筛选</button>
+  </form>
 </div>
 
 <div class="kpi-row period-kpis mb-14">
@@ -35,7 +46,7 @@
             <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
             <input type="hidden" name="outcome" value="{{ outcome }}">
             <input type="hidden" name="code" value="{{ code }}">
-            <select name="status" aria-label="问题状态">
+            <select name="status" aria-label="{{ item.error_code }}（{{ phase_labels.get(item.phase, item.phase) }}）问题状态">
               {% for value,label in [('open','待分析'),('triaged','已定位'),('fixed','已修复待验证'),('ignored','暂不处理')] %}
               <option value="{{ value }}" {% if item.status == value %}selected{% endif %}>{{ label }}</option>
               {% endfor %}
@@ -54,17 +65,9 @@
 </section>
 
 <section class="card">
-  <h2 class="generation-events-heading">最近生成事件
-    <form class="generation-filters" method="get">
-      <select name="outcome" aria-label="结果筛选">
-        {% for value,label in [('','全部结果'),('faulted','失败'),('interrupted','结果未知'),('rejected','已拒绝'),('cancelled','已取消'),('succeeded','成功')] %}
-        <option value="{{ value }}" {% if outcome == value %}selected{% endif %}>{{ label }}</option>
-        {% endfor %}
-      </select>
-      <input type="search" name="code" value="{{ code }}" placeholder="错误码" aria-label="错误码筛选">
-      <button class="btn ghost sm" type="submit">筛选</button>
-    </form>
-  </h2>
+  <div class="generation-events-heading">
+    <h2>最近生成事件</h2>
+  </div>
   {% if events %}
   <div class="table-wrap">
     <table>

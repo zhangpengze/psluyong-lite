@@ -16,12 +16,16 @@
     unassigned.addEventListener('change', function () {
       partner.disabled = unassigned.checked;
       if (unassigned.checked) partner.value = '';
-      unassigned.form.requestSubmit();
+      if (unassigned.form.requestSubmit) unassigned.form.requestSubmit();
+      else unassigned.form.submit();
     });
   }
 
   root.querySelectorAll('[data-quick-filter]').forEach(function (box) {
-    box.addEventListener('change', function () { box.form.requestSubmit(); });
+    box.addEventListener('change', function () {
+      if (box.form.requestSubmit) box.form.requestSubmit();
+      else box.form.submit();
+    });
   });
   var start = document.getElementById('f-start');
   var end = document.getElementById('f-end');

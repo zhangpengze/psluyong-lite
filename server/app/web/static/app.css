@@ -51,6 +51,7 @@
   --green-line: #a7f3d0;
   --orange: #b45309;
   --orange-soft: #fffbeb;
+  --orange-line: #fde68a;
   --red: #b91c1c;
   --red-soft: #fef2f2;
   --red-line: #fecaca;
@@ -98,6 +99,7 @@
   --dk-green-line: rgba(52, 211, 153, .3);
   --dk-orange: #fbbf24;
   --dk-orange-soft: rgba(251, 191, 36, .13);
+  --dk-orange-line: rgba(251, 191, 36, .3);
   --dk-red: #f87171;
   --dk-red-soft: rgba(248, 113, 113, .13);
   --dk-red-line: rgba(248, 113, 113, .3);
@@ -137,6 +139,7 @@
     --green-line: var(--dk-green-line);
     --orange: var(--dk-orange);
     --orange-soft: var(--dk-orange-soft);
+    --orange-line: var(--dk-orange-line);
     --red: var(--dk-red);
     --red-soft: var(--dk-red-soft);
     --red-line: var(--dk-red-line);
@@ -177,6 +180,7 @@
     --green-line: var(--dk-green-line);
     --orange: var(--dk-orange);
     --orange-soft: var(--dk-orange-soft);
+    --orange-line: var(--dk-orange-line);
     --red: var(--dk-red);
     --red-soft: var(--dk-red-soft);
     --red-line: var(--dk-red-line);
@@ -806,6 +810,9 @@ tr.detail-row td { background: var(--card-sub); padding: 0; }
   border: 3px solid rgba(255, 255, 255, .85); border-right-color: transparent;
   border-radius: 50%; animation: spin .7s linear infinite;
 }
+@media (prefers-reduced-motion: reduce) {
+  .lightbox.loading::after { animation: none; }
+}
 .lightbox .close, .modal .close {
   position: absolute; top: 16px; right: 20px;
   background: transparent; border: 0; color: #fff; font-size: 30px; line-height: 1;
@@ -1377,7 +1384,9 @@ pre.report {
   .period-kpis .kpi { padding: 12px; }
 }
 .report-links { gap: 8px 18px; margin-bottom: 14px; font-size: var(--fs-aux); }
-.generation-filters { display:inline-flex; gap:6px; align-items:center; margin-left:12px; flex-wrap:wrap; }
+.generation-events-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-1) 10px; margin: 0 0 var(--space-3); }
+.generation-events-heading h2 { margin: 0; }
+.generation-filters { display:inline-flex; gap:6px; align-items:center; flex-wrap:wrap; }
 .generation-issue-status { display:flex; gap:6px; align-items:center; }
 .audit-search .filter-bar select { width: 100%; min-width: 150px; }
 .audit-search .filter-bar .field { flex: 0 1 150px; }
@@ -1439,10 +1448,8 @@ td.r, th.r { text-align: right; }
   /* 第一行放品牌与账号菜单，导航独占第二行；高频入口保持在首屏。 */
   .sidebar nav {
     order: 3; width: 100%; min-width: 0;
-    flex-direction: row; flex-wrap: nowrap; gap: 2px; overflow-x: auto;
-    flex-wrap: wrap; overflow-x: visible; scrollbar-width: none; -webkit-overflow-scrolling: touch;
+    flex-direction: row; flex-wrap: wrap; gap: 2px; overflow-x: visible;
   }
-  .sidebar nav::-webkit-scrollbar { display: none; }
   .brand { padding: 0 12px 0 4px; white-space: nowrap; font-size: var(--fs-body); flex-shrink: 0; }
   .brand small { display: none; }
   .sidebar .spacer { display: none; }
@@ -1483,6 +1490,9 @@ td.r, th.r { text-align: right; }
   }
   .filter-toggle:hover { border-color: var(--primary); color: var(--primary); }
   .filter-toggle svg { transition: transform .15s ease; }
+  @media (prefers-reduced-motion: reduce) {
+    .filter-toggle svg { transition: none; }
+  }
   .filter-collapsible.expanded .filter-toggle svg { transform: rotate(180deg); }
   .filter-collapsible:not(.expanded) .filter-bar { display: none; }
 
@@ -1596,8 +1606,6 @@ td.r, th.r { text-align: right; }
   .audit-table tbody tr.audit-mobile-detail[hidden] { display: none; }
   .audit-table .audit-mobile-detail dl { display: grid; grid-column: 1 / -1; }
   .audit-detail-toggle { min-height: 44px; margin-left: 8px; padding: 4px 9px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--card-sub); color: var(--primary); cursor: pointer; }
-  .record-list input[type="checkbox"],
-  .audit-search input[type="checkbox"], .health-panel input[type="checkbox"] { min-width: 44px; min-height: 44px; }
   .audit-table .audit-mobile-detail dl { gap: 6px; margin: 0; }
   .audit-table .audit-mobile-detail dl div { display: grid; grid-template-columns: 42px minmax(0,1fr); gap: 8px; }
   .audit-table .audit-mobile-detail :is(dt,dd) { margin: 0; }

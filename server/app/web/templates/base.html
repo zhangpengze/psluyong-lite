@@ -175,11 +175,9 @@ try {
   <main class="main" id="main">
     {% with messages = get_flashed_messages(with_categories=true) %}
       {% if messages %}
-        <div role="status" aria-live="polite">
-          {% for category, message in messages %}
-            <div class="flash {{ category }}">{{ message }}</div>
-          {% endfor %}
-        </div>
+        {% for category, message in messages %}
+          <div class="flash {{ category }}" role="{{ 'alert' if category in ('error', 'danger') else 'status' }}" aria-live="{{ 'assertive' if category in ('error', 'danger') else 'polite' }}">{{ message }}</div>
+        {% endfor %}
       {% endif %}
     {% endwith %}
     {% block content %}{% endblock %}

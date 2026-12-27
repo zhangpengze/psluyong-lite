@@ -8,7 +8,14 @@ from flask import Blueprint, abort, flash, redirect, render_template, request, u
 from sqlalchemy.exc import IntegrityError
 
 from ..audit import log_action
-from ..auth import admin_required, bind_session, csrf_protect, current_user, login_required
+from ..auth import (
+    admin_required,
+    bind_session,
+    csrf_protect,
+    current_user,
+    login_required,
+    validate_csrf_token,
+)
 from ..db import db
 from ..models import AdminUser
 from .audit_labels import ROLE_LABELS, role_label
@@ -202,6 +209,16 @@ def reset_password(user_id: int):
 def password():
     account = current_user()
     if request.method == "POST":
+        if not validate_csrf_token():
+            flash("安全校验失败，请刷新页面后重试", "error")
+            return (
+                render_template(
+                    "account_password.html",
+                    min_password_length=MIN_PASSWORD_LENGTH,
+                    max_password_length=MAX_PASSWORD_LENGTH,
+                ),
+                403,
+            )
         if not account.check_password(request.form.get("current_password") or ""):
             flash("当前密码不正确", "error")
             return redirect(url_for("accounts.password"))

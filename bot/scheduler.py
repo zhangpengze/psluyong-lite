@@ -156,16 +156,23 @@ def start_scheduler(app) -> None:
 
     def diagnostics_retention_job() -> None:
         """清理过期生成事件；业务投稿与年度归档不在这个任务里。"""
+        from server.app.services.ops_state import mark
+
         try:
             with app.app_context():
                 from server.app.services.diagnostics_retention import purge_expired
 
-                purge_expired()
+                result = purge_expired()
+                detail = (
+                    f"清理 {result['events']} 条事件（保留 {result['days']} 天）"
+                    if result["enabled"]
+                    else "已关闭（保留天数为 0）"
+                )
+                mark("diagnostics_retention", ok=True, detail=detail)
         except Exception as e:  # noqa: BLE001
             logger.exception("生成诊断事件清理失败")
-            from server.app.services.ops_state import mark as mark_ops_state
-
-            mark_ops_state("diagnostics_retention", ok=False, detail=f"{type(e).__name__}: {e}")
+            with app.app_context():
+                mark("diagnostics_retention", ok=False, detail=f"{type(e).__name__}: {e}")
 
     def period_job() -> None:
         from server.app.services.data_health import check_yesterday

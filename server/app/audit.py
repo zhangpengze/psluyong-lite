@@ -41,6 +41,7 @@ ACTION_LABELS = {
     "archive_report": "存档周期报表",
     "archive_year": "执行年度归档",
     "verify_archive": "校验年度归档",
+    "generation_issue_status": "更新生成异常状态",
     "login": "登录成功",
     "login_failed": "登录失败",
     "login_blocked": "登录请求过于频繁，已暂时限制",

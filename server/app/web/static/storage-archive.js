@@ -32,6 +32,6 @@
     // requestSubmit 带上按钮自身的 name/value 与 formaction，
     // 直接 form.submit() 会丢掉 action=run 并落到表单默认地址
     if (form.requestSubmit) form.requestSubmit(runButton);
-    else { confirmed = false; runButton.click(); }
+    else runButton.click();
   });
 })();

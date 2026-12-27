@@ -8,15 +8,27 @@
 from __future__ import annotations
 
 import logging
-from datetime import date, timedelta
-
-from sqlalchemy import func
+from collections import Counter
+from datetime import date, datetime, timedelta, timezone
 
 from ..config import Config
 from ..db import db, utcnow
 from ..models import GenerationEvent, GenerationIssueDaily
+from ..timeutil import business_tz
 
 logger = logging.getLogger(__name__)
+
+
+def _business_day(stamp: datetime) -> date:
+    """UTC 入库时间归到业务日期。
+
+    不能用 SQL 的 func.date()：它按 UTC 切日，00:00–08:00 的事件会落到
+    前一天，与 business_today() 的日界线差 8 小时，同一天的次数会被拆到
+    两个 day 上。日期边界全项目只认 BUSINESS_TIMEZONE，这里也一样。
+    """
+    if stamp.tzinfo:
+        stamp = stamp.astimezone(timezone.utc).replace(tzinfo=None)
+    return stamp.replace(tzinfo=timezone.utc).astimezone(business_tz()).date()
 
 
 def purge_expired(retention_days: int | None = None) -> dict:
@@ -27,22 +39,21 @@ def purge_expired(retention_days: int | None = None) -> dict:
     rows = (
         db.session.query(
             GenerationEvent.issue_key,
-            func.date(GenerationEvent.started_at),
+            GenerationEvent.started_at,
             GenerationEvent.error_code,
             GenerationEvent.phase,
-            func.count(GenerationEvent.id),
         )
         .filter(GenerationEvent.started_at < cutoff, GenerationEvent.issue_key.isnot(None))
-        .group_by(
-            GenerationEvent.issue_key,
-            func.date(GenerationEvent.started_at),
-            GenerationEvent.error_code,
-            GenerationEvent.phase,
-        )
         .all()
     )
-    for issue_key, raw_day, error_code, phase, count in rows:
-        day = date.fromisoformat(str(raw_day))
+    # 过期行本来就是要删掉的明细，读出来按业务日汇总不会比原来的 GROUP BY
+    # 多留任何东西；SQL 侧切日拿不到业务时区，只能在 Python 里分桶。
+    counts = Counter(
+        (issue_key, _business_day(stamp), error_code, phase)
+        for issue_key, stamp, error_code, phase in rows
+        if stamp is not None
+    )
+    for (issue_key, day, error_code, phase), count in counts.items():
         daily = db.session.get(GenerationIssueDaily, (issue_key, day))
         if daily is None:
             daily = GenerationIssueDaily(

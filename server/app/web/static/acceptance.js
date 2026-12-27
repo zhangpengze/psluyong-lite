@@ -129,7 +129,8 @@
     if (period.value === 'custom') openDates();
     else {
       showDates(false);
-      form.requestSubmit();
+      if (form.requestSubmit) form.requestSubmit();
+      else form.submit();
     }
   };
   form.onsubmit = event => {

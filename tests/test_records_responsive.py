@@ -67,3 +67,9 @@ def test_records_keep_invalid_date_range_visible(admin_client):
     assert "开始日期不能晚于结束日期" in html
     assert '<div class="field filter-date-error" id="filter-date-error" role="alert">' in html
     assert 'value="2026-12-24"' in html and 'value="2026-12-01"' in html
+
+
+def test_records_rejects_unpadded_date_format(admin_client):
+    response = admin_client.get("/records?start=2026-1-5&end=2026-01-06")
+    assert response.status_code == 200
+    assert "日期格式不正确" in response.get_data(as_text=True)

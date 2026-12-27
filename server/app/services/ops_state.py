@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import logging
+
 from ..db import db, utcnow
 from ..models import OpsTaskState
+
+logger = logging.getLogger(__name__)
 
 
 def mark(task: str, *, ok: bool, detail: str = "") -> None:
@@ -34,6 +38,7 @@ def mark(task: str, *, ok: bool, detail: str = "") -> None:
             try:
                 write()
             except Exception:  # noqa: BLE001
+                logger.warning("写入运维任务状态失败 task=%s", task, exc_info=True)
                 try:
                     db.session.rollback()
                 except Exception:  # noqa: BLE001

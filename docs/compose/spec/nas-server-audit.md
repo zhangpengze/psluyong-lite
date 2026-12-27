@@ -2,7 +2,7 @@
 feature: nas-server-audit
 status: delivered
 updated: 2026-12-27
-source: compose/nas-server-audit
+source: https://github.com/zhangpengze/psluyong-lite/pull/1
 ---
 
 # NAS 部署代码全面审计

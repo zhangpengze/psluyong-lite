@@ -1,6 +1,6 @@
 ---
 feature: fix-client-server-data-consistency
-status: designed
+status: delivered
 updated: 2026-12-27
 source: main
 ---
@@ -8,7 +8,34 @@ source: main
 # 客户端—服务端数据一致性与对比口径修复
 
 ## Report
-[Not finalized yet]
+
+**What was built** — 修复全链路核验发现的 7 项缺陷（P8 测试数据污染按 Out of Scope 排除）。
+(1) P7：`report_metrics.previous("day")` 由 `start-7*DAY` 改为 `start-DAY`，删除
+`time_range.comparison` 的 `kind="day"` 特例分支，使日报、期刊分析 `today/yesterday`
+预设、数据总览、合作代理对同一日期给出**同一对照期**；`reports.html` 标签改「前一天」、
+`主管报表使用说明.md` 同步。(2) P3：`GenerationEvent` 增 `journal_name` 列（通用补列器
+自动迁移）、`parse_event` 白名单接收、`to_dict` 回传，生成异常页「期刊 / 代理」列改为
+`journal_name or template_name`（旧事件回退不显空）；`job_key` 非 64 位十六进制置空前
+补 `logger.warning`。(3) P4：`MAX_AUTHOR/MAX_TITLE` 由 200/200 收紧为 50/100，与员工手册、
+前端、sidecar 对齐。(4) P5：`_clean` 与 `warnings` 解析在实际截断时记 warning
+（含 field/got/limit 与 items/kept/clipped）。(5) P6：`_mask` docstring 改为如实描述
+明文预览行为，不再宣称「截屏看不到全密钥」。(6) P1/P2：`client_sync` 由 6 行清理到 1 行
+（删除 2 行乱码 + 4 行不可复现 device，去重后 5 行），全库无乱码；客户端
+`%APPDATA%\psluyong-lite\config.json` 的 `last_template_id` 修正为 `中国收藏.psd`、
+`config.json.bak` 的 `employee_name` 修正为 `张三`（改动前已备份）。
+新增 4 条回归用例；`test_calendar_edges` 与 `test_open_day_defers_volume_alert_until_closed`
+的夹具随新口径更新。
+
+**Verification** — `.venv/Scripts/python.exe -m pytest tests -q`：**1132 passed, 1 skipped**
+（`test_ps_connector` 的 GBK 线程告警为 PRE-EXISTING，与本轮无关）；
+`cd client && npm run typecheck`：exit 0；`cd client && npm test`：34 files / 246 tests passed。
+启动日志出现 `数据库升级：补齐列 generation_events.journal_name`（P3 自动迁移）。
+Playwright(Edge) 实测四页对照期一致：日报 `day=2026-12-26` → 对照期 2026-12-25 且标签
+「前一天」；期刊分析 `range=yesterday` → 2026-12-25（修复前 2026-12-19）；期刊分析
+`range=today` → 2026-12-26（修复前 2026-12-20）；数据总览 `range=yesterday` → 「较前天」。
+生成异常页期刊列显示 `今日农业 · 测试代理A`；数据健康页「在用 1 组」且仅剩
+`测试员工01 · DESKTOP-VSN99C7 081284`。独立 reviewer 对 spec 合规、正确性、代码一致性
+三项分别给出通过结论，**无 critical**。
 
 ## [S1] Problem
 
@@ -109,6 +136,9 @@ compose 文档路径 `docs/compose/spec/fix-client-server-data-consistency.md` �
 - 其余 `MAX_*`（partner/journal/template/employee）保持等于列宽，不动。
 - `bounded()` 仅在 `create_record` 使用，无测试或 seed 数据依赖 200（已 grep 确认
   无 author>45 / title>95 的字面量），收紧无回归风险。
+- 错误文案沿用共享 helper 的既有格式 `f"{label}不能超过 {limit} 字"`（即
+  「作者不能超过 50 字」），与前端 `useRecordValidation` 的「作者最多 50 字」
+  措辞不同但语义一致；本轮不改 helper 格式，以免波及其余字段的提示。
 
 ### S2.5 P5 — 静默截断留痕
 
@@ -173,13 +203,13 @@ compose 文档路径 `docs/compose/spec/fix-client-server-data-consistency.md` �
 
 ## Tasks
 
-- [ ] T1: P7 统一「日」基线为前一天 — acceptance: `previous("day", d, d) == (d-1, d-1)`；日报、期刊分析 `range=today` 与 `range=custom` 单日、数据总览、合作代理对同一日期显示同一对照期；`reports.html` 与 `主管报表使用说明.md` 标签同步；`test_calendar_edges` 更新后通过 (covers: S2.2)
-- [ ] T2: P3 落库 `journal_name` 并修正期刊列 — acceptance: 新事件经 `/api/v1/generation-events` 可见 `journal_name`；生成异常页列显示所属期刊、旧事件回退 `template_name` 不显空；`job_key` 置空前有 warning 日志 (covers: S2.3)
-- [ ] T3: P4 服务端上限收紧到 50/100 — acceptance: 超长 author/title 提交返回 400 且文案为「作者最多 50 字」「标题最多 100 字」；全量 pytest 通过 (covers: S2.4)
-- [ ] T4: P5 截断留痕 — acceptance: 构造超长 `error_message`/`client_machine`/`warnings` 提交，日志出现字段名与 got/limit，存储值仍被截断 (covers: S2.5)
-- [ ] T5: P6 订正 `_mask` 文案 — acceptance: `_mask` docstring 与 `client_setup.html` 提示不再宣称「截屏看不到全密钥」；明文预览行为不变 (covers: S2.6)
-- [ ] T6: P1/P2 存量数据清理 — acceptance: `client_sync` 剩余行 device 均可被当前 `uuid5(sync_id, employee)` 复现；全库无 `寮犱涁`；`config.json.last_template_id` 解析为磁盘实存文件；改动前有可回滚备份 (covers: S2.7)
-- [ ] T7: 全量验证与独立 review — acceptance: pytest + typecheck + vitest 全绿；Playwright 复测四页对照期一致；reviewer 对 spec 合规、正确性、代码一致性给出结论 (depends: T1, T2, T3, T4, T5, T6) (covers: S2.8)
+- [x] T1: P7 统一「日」基线为前一天 — acceptance: `previous("day", d, d) == (d-1, d-1)`；日报、期刊分析 `range=today` 与 `range=custom` 单日、数据总览、合作代理对同一日期显示同一对照期；`reports.html` 与 `主管报表使用说明.md` 标签同步；`test_calendar_edges` 更新后通过 (covers: S2.2)
+- [x] T2: P3 落库 `journal_name` 并修正期刊列 — acceptance: 新事件经 `/api/v1/generation-events` 可见 `journal_name`；生成异常页列显示所属期刊、旧事件回退 `template_name` 不显空；`job_key` 置空前有 warning 日志 (covers: S2.3)
+- [x] T3: P4 服务端上限收紧到 50/100 — acceptance: 超长 author/title 提交返回 400，文案为服务端 `bounded()` 统一格式「作者不能超过 50 字」「标题不能超过 100 字」（与前端「最多」措辞不同，属既有共享 helper 格式，本轮不改）；全量 pytest 通过 (covers: S2.4)
+- [x] T4: P5 截断留痕 — acceptance: 构造超长 `error_message`/`client_machine`/`warnings` 提交，日志出现字段名与 got/limit，存储值仍被截断 (covers: S2.5)
+- [x] T5: P6 订正 `_mask` 文案 — acceptance: `_mask` docstring 与 `client_setup.html` 提示不再宣称「截屏看不到全密钥」；明文预览行为不变 (covers: S2.6)
+- [x] T6: P1/P2 存量数据清理 — acceptance: `client_sync` 剩余行 device 均可被当前 `uuid5(sync_id, employee)` 复现；全库无 `寮犱涁`；`config.json.last_template_id` 解析为磁盘实存文件；改动前有可回滚备份 (covers: S2.7)
+- [x] T7: 全量验证与独立 review — acceptance: pytest + typecheck + vitest 全绿；Playwright 复测四页对照期一致；reviewer 对 spec 合规、正确性、代码一致性给出结论 (depends: T1, T2, T3, T4, T5, T6) (covers: S2.8)
 - [ ] T8: Finalize 文档并询问 Finish 方式 — acceptance: 本文档 status=delivered、Report 填写、任务勾选；用户确认后再决定提交/推送/PR (depends: T7)
 
 ## Journey log
@@ -188,3 +218,5 @@ compose 文档路径 `docs/compose/spec/fix-client-server-data-consistency.md` �
 - 2026-12-27：Grill 阶段实测推翻了初版报告对 P7 的部分描述——初版称「日报/总览趋势用 7 天前」，实际只有日报与期刊分析的 `today/yesterday` 预设走 7 天分支，数据总览/合作代理/期刊分析自定义均已是前一天；根因收窄为 `time_range.comparison` 的 `kind="day"` 特例。
 - 2026-12-27：Grill 阶段发现 P3 附带一个未在初版报告中列出的展示缺陷：生成异常页列头「期刊 / 代理」渲染的是 `template_name` 而非所属期刊，因测试数据两者同名而未暴露。
 - 2026-12-27：P4 初版表述为「客户端过严导致入口丢数据」，核对员工手册与前端校验后修正为「服务端过宽、未在信任边界强制产品规则」，修复方向随之反转为收紧服务端。
+- 2026-12-27：reviewer 指出 spec T3 引用的错误文案「作者最多 50 字」是前端措辞，服务端 `bounded()` 实际输出「作者不能超过 50 字」——已改 spec 文案与 S2.4 说明，保留 helper 既有格式不改代码。
+- 2026-12-27：**异常事件**——工作树在 review 期间被第三方提交为 `0eea985`（reflog：16:57:08 `reset` → 17:00:25 `commit`）。本轮主控与 reviewer 均未执行任何变更型 git 命令，仓库无 git hooks，`.ruff_cache` 最后写于 12-23（排除 ruff 刚跑）。该提交除本轮 12 个文件外还带入 spec 未声明的 `bot/scheduler.py`（3 处 `except Exception as e` → `except Exception`，移除未使用绑定，`logger.exception` 不引用 `e`，功能等价）。**未推送**（本地 `main` 领先 `origin/main` 14 个提交，其中 13 个为本轮之前既有）。已向用户披露并等待处置决定，未擅自 amend/reset。

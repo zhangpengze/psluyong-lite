@@ -22,8 +22,10 @@ from . import record_image, records_csv
 bp = Blueprint("records", __name__, url_prefix="/api/v1/records")
 logger = logging.getLogger(__name__)
 
-MAX_AUTHOR = 200
-MAX_TITLE = 200
+# 与员工手册、前端 useRecordValidation、sidecar routes_export 同一产品规则；
+# 服务端是信任边界，必须自己守住，不能只靠客户端校验。
+MAX_AUTHOR = 50
+MAX_TITLE = 100
 MAX_PARTNER = 100
 MAX_JOURNAL = 200
 MAX_TEMPLATE = 200
@@ -33,8 +35,13 @@ MAX_EMPLOYEE = 100
 EXPORT_MAX_ROWS = 20000
 
 
-def _clean(value: str | None, limit: int) -> str:
-    return (value or "").strip()[:limit]
+def _clean(value: str | None, limit: int, field: str = "") -> str:
+    text = (value or "").strip()
+    if len(text) > limit:
+        # 有界存储是设计意图，但截断后存储值就不等于客户端提交值，
+        # 不留痕就无法回答"为什么记录里少了一截"。
+        logger.warning("投稿字段超长已截断 field=%s got=%s limit=%s", field or "?", len(text), limit)
+    return text[:limit]
 
 
 def _read_filters() -> dict:
@@ -147,7 +154,14 @@ def create_record():
         parsed_warnings = []
     if not isinstance(parsed_warnings, list):
         parsed_warnings = []
-    parsed_warnings = [item[:500] for item in parsed_warnings if isinstance(item, str)][:50]
+    items = [item for item in parsed_warnings if isinstance(item, str)]
+    clipped = sum(len(item) > 500 for item in items)
+    if len(items) > 50 or clipped:
+        logger.warning(
+            "投稿告警超长已截断 items=%s kept=%s clipped=%s",
+            len(items), min(len(items), 50), clipped,
+        )
+    parsed_warnings = [item[:500] for item in items][:50]
 
     try:
         processing_ms = max(0, int(form.get("processing_ms") or 0))
@@ -186,9 +200,9 @@ def create_record():
             author=author,
             title=title,
             status=status,
-            error_message=_clean(form.get("error_message"), 500) or None,
-            client_machine=_clean(form.get("client_machine"), 100) or None,
-            ps_version=_clean(form.get("ps_version"), 64) or None,
+            error_message=_clean(form.get("error_message"), 500, "error_message") or None,
+            client_machine=_clean(form.get("client_machine"), 100, "client_machine") or None,
+            ps_version=_clean(form.get("ps_version"), 64, "ps_version") or None,
             processing_ms=processing_ms,
             warnings=parsed_warnings,
             upload=request.files.get("image"),

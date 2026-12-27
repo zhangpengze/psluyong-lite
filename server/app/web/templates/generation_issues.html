@@ -79,7 +79,7 @@
         <td class="mono">{{ event.error_code }}</td>
         <td>{{ event.employee_name }}</td>
         <td>{{ event.machine }}</td>
-        <td>{{ event.template_name or '-' }}{% if event.partner_name %} · {{ event.partner_name }}{% endif %}</td>
+        <td>{{ event.journal_name or event.template_name or '-' }}{% if event.partner_name %} · {{ event.partner_name }}{% endif %}</td>
         <td class="num">{{ event.duration_ms }} ms</td>
         <td>{% if event.record_id %}<a href="{{ url_for('web.records', record_id=event.record_id) }}">#{{ event.record_id }}</a>{% else %}-{% endif %}</td>
       </tr>

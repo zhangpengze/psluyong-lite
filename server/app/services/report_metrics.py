@@ -27,8 +27,9 @@ def interval(kind, anchor, today):
 
 def previous(kind, start, end):
     if kind == "day":
-        # 日报/单日比较沿用相同星期几，避免周末自然投稿量下降被误判。
-        return start - 7 * DAY, start - 7 * DAY
+        # 单日对照取紧邻的前一天，与数据总览、合作代理、期刊分析的自定义单日
+        # 同一口径——同一天在任何页面都应给出相同的上期与净变化。
+        return start - DAY, start - DAY
     if kind == "week":
         return start - 7 * DAY, end - 7 * DAY
     if kind == "month":

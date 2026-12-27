@@ -151,3 +151,28 @@ def test_late_failed_event_inherits_unique_linked_record(client, clean_db):
     with client.application.app_context():
         row = GenerationEvent.query.filter_by(event_id=late["event_id"]).one()
         assert row.record_id == record_id
+
+
+def test_journal_name_is_persisted_and_returned(client, clean_db):
+    """客户端上报的所属期刊必须落库并可回读。
+
+    曾被 parse_event 白名单静默丢弃，而生成异常页「期刊 / 代理」列渲染的是
+    template_name（PSD 文件名）——两者恰好同名时才没暴露这个缺口。
+    """
+    event = payload(journal_name="今日农业", template_name="今日农业.psd")
+    assert client.post("/api/v1/generation-events", json=event, headers=AUTH).status_code == 201
+    listed = client.get("/api/v1/generation-events", headers=AUTH).get_json()["items"][0]
+    assert listed["journal_name"] == "今日农业"
+    assert listed["template_name"] == "今日农业.psd"
+    with client.application.app_context():
+        assert GenerationEvent.query.one().journal_name == "今日农业"
+
+
+def test_invalid_job_key_is_blanked_with_warning(client, clean_db, caplog):
+    """非 64 位十六进制的 job_key 会被置空并退出恢复分组，必须留下日志。"""
+    event = payload(job_key="abc123")
+    with caplog.at_level("WARNING", logger="server.app.services.generation_diagnostics"):
+        assert client.post("/api/v1/generation-events", json=event, headers=AUTH).status_code == 201
+    assert "job_key 非 64 位十六进制已置空" in caplog.text
+    with client.application.app_context():
+        assert GenerationEvent.query.one().job_key == ""

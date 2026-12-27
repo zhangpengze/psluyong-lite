@@ -47,7 +47,7 @@ def record(i, day=DAY, name="甲社", template="期刊甲", error=None, deleted=
 
 
 def test_calendar_edges():
-    assert previous("day", DAY, DAY) == (date(2024, 2, 23),) * 2
+    assert previous("day", DAY, DAY) == (date(2024, 2, 29),) * 2
     assert interval("week", DAY, DAY) == (date(2024, 2, 26), DAY)
     assert previous("week", date(2024, 2, 26), DAY) == (date(2024, 2, 19), date(2024, 2, 23))
     assert previous("month", DAY, date(2024, 3, 31)) == (date(2024, 2, 1), date(2024, 2, 29))
@@ -223,7 +223,9 @@ def test_open_day_defers_volume_alert_until_closed(app, admin_client, monkeypatc
     monkeypatch.setattr("server.app.web.periods.business_today", lambda: DAY)
     with app.app_context():
         db.session.add(PartnerProfile(name="甲社", tier="核心"))
-        db.session.add_all(record(i, day=DAY - timedelta(days=7)) for i in range(10))
+        # 对照期是紧邻的前一天（见 report_metrics.previous 的 day 分支），
+        # 上期数据必须落在该窗口内，跌幅告警才成立。
+        db.session.add_all(record(i, day=DAY - timedelta(days=1)) for i in range(10))
         db.session.add(record(10))
         db.session.commit()
     url = f"/reports?day={DAY}&live=1"

@@ -410,6 +410,7 @@ class GenerationEvent(db.Model):
     sidecar_version = Column(String(64), nullable=False, default="")
     ps_version = Column(String(64), nullable=False, default="")
     template_name = Column(String(200), nullable=False, default="")
+    journal_name = Column(String(200), nullable=False, default="")
     partner_name = Column(String(100), nullable=False, default="")
     template_version = Column(String(64), nullable=False, default="")
     duration_ms = Column(Integer, nullable=False, default=0)
@@ -434,7 +435,8 @@ class GenerationEvent(db.Model):
             "message": self.message, "employee_name": self.employee_name,
             "machine": self.machine, "client_version": self.client_version,
             "sidecar_version": self.sidecar_version, "ps_version": self.ps_version,
-            "template_name": self.template_name, "partner_name": self.partner_name,
+            "template_name": self.template_name, "journal_name": self.journal_name,
+            "partner_name": self.partner_name,
             "template_version": self.template_version,
             "duration_ms": self.duration_ms, "retryable": self.retryable,
             "uncertain": self.uncertain, "started_at": started_at,

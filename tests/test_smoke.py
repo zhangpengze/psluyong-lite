@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
-
 from tests.conftest import API_KEY, post_login
 
 AUTH = {"X-API-Key": API_KEY}
@@ -54,6 +52,35 @@ def test_new_record_requires_journal_name_not_template_fallback(client, clean_db
     assert resp.status_code == 400
     assert "缺少所属期刊" in resp.get_json()["error"]
     assert client.get("/api/v1/records", headers=AUTH).get_json()["total"] == 0
+
+
+def test_author_and_title_limits_enforced_at_server(client, clean_db, sample_image):
+    """服务端是信任边界，必须自己守住 50/100 的产品规则（与员工手册、
+    前端 useRecordValidation、sidecar routes_export 一致），不能只靠客户端校验。"""
+    resp = _submit(client, sample_image, author="作" * 51)
+    assert resp.status_code == 400
+    assert "作者不能超过 50 字" in resp.get_json()["error"]
+
+    resp = _submit(client, sample_image, title="标" * 101)
+    assert resp.status_code == 400
+    assert "标题不能超过 100 字" in resp.get_json()["error"]
+
+    assert client.get("/api/v1/records", headers=AUTH).get_json()["total"] == 0
+
+
+def test_truncated_record_fields_are_logged(client, clean_db, sample_image, caplog):
+    """截断是设计意图，但存储值会偏离提交值，必须留下可检索的日志。"""
+    with caplog.at_level("WARNING", logger="server.app.routes.records"):
+        resp = _submit(
+            client, sample_image,
+            error_message="错" * 600,
+            client_machine="机" * 120,
+            warnings='["' + "告" * 600 + '"]',
+        )
+    assert resp.status_code == 201, resp.get_data(as_text=True)
+    assert "投稿字段超长已截断" in caplog.text
+    assert "error_message" in caplog.text
+    assert "投稿告警超长已截断" in caplog.text
 
 
 def test_submit_record_with_image(client, clean_db, sample_image):

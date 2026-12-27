@@ -7,11 +7,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from datetime import datetime, timezone
 
 from ..db import db, utcnow
 from ..models import GenerationEvent, GenerationIssue, Record
+
+logger = logging.getLogger(__name__)
 
 EVENT_ID_RE = re.compile(r"[0-9a-f]{32}")
 CODE_RE = re.compile(r"[A-Z][A-Z0-9_.-]{1,63}")
@@ -93,6 +96,11 @@ def parse_event(payload: dict) -> dict:
         code = "UNKNOWN"
     job_key = _text(payload.get("job_key"), 64)
     if job_key and not re.fullmatch(r"[0-9a-f]{64}", job_key):
+        # 置空会让这条事件退出「重试后恢复」的按作品分组（recovery_summary
+        # 只统计非空 job_key），必须留痕，否则漏计无从追查。
+        logger.warning(
+            "job_key 非 64 位十六进制已置空 event_id=%s got_len=%s", event_id, len(job_key)
+        )
         job_key = ""
     detail = payload.get("detail")
     if detail is not None:
@@ -115,6 +123,7 @@ def parse_event(payload: dict) -> dict:
         "sidecar_version": _text(payload.get("sidecar_version"), 64),
         "ps_version": _text(payload.get("ps_version"), 64),
         "template_name": _text(payload.get("template_name"), 200),
+        "journal_name": _text(payload.get("journal_name"), 200),
         "partner_name": _text(payload.get("partner_name"), 100),
         "template_version": _text(payload.get("template_version"), 64),
         "duration_ms": _duration(payload.get("duration_ms")),

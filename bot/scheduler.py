@@ -107,14 +107,14 @@ def start_scheduler(app) -> None:
         try:
             result = run_daily(app)
             logger.info("定时日报完成: %s", result["message"])
-        except Exception as e:  # noqa: BLE001 - 定时任务不能因单次异常退出
+        except Exception:  # noqa: BLE001 - 定时任务不能因单次异常退出
             logger.exception("定时日报执行失败")
 
     def patrol_job() -> None:
         try:
             result = patrol(app)
             logger.info("日报终版归档完成: %s", result["date"])
-        except Exception as e:  # noqa: BLE001
+        except Exception:  # noqa: BLE001
             logger.exception("日报巡检执行失败")
 
     def retention_job() -> None:
@@ -151,7 +151,7 @@ def start_scheduler(app) -> None:
                 result = run_due()
                 if result["ran"]:
                     logger.info("年度归档完成 year=%s status=%s", result["year"], result["status"])
-        except Exception as e:  # noqa: BLE001
+        except Exception:  # noqa: BLE001
             logger.exception("年度归档失败")
 
     def diagnostics_retention_job() -> None:

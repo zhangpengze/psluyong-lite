@@ -46,7 +46,7 @@
   {% endfor %}
 </div>
 <div class="rp-summary card">
-  <h2>本期摘要<span class="card-meta" id="rp-compare">{{ '上周同日' if day else '上期' }} {{ data.previous }}{% if data.previous != previous_end|string %} 至 {{ previous_end }}{% endif %}{% if end==today %} · 按日期对比，上期含全天{% endif %}</span></h2>
+  <h2>本期摘要<span class="card-meta" id="rp-compare">{{ '前一天' if day else '上期' }} {{ data.previous }}{% if data.previous != previous_end|string %} 至 {{ previous_end }}{% endif %}{% if end==today %} · 按日期对比，上期含全天{% endif %}</span></h2>
   {% from 'attempts.html' import reliability %}
   <div id="rp-lines">{% for line in summary %}<p>{{ line }}</p>{% endfor %}</div>
   {% if not data.total %}<div class="sub">可切换日期查看其他周期，或在客户端生成录用并同步后刷新。</div>{% endif %}
